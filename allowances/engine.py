@@ -13,8 +13,7 @@ Every function takes ``store`` first and is a coroutine. A coroutine awaits only
 locks, tasks or other event-loop primitives. With a store whose methods never suspend, a call therefore
 runs to completion without an event loop, which is how :mod:`allowances.sync` drives it.
 
-Every ledger entry is dated with the call's ``at`` (default now), so windows, validity and scheduled switches
-are evaluated at the same instant the ledger records.
+Ledger entries are dated with the call's ``at`` (default now).
 """
 
 from __future__ import annotations
@@ -154,8 +153,6 @@ async def _ordered_wallets(store: Store, feature_def: FeatureDefinition, expande
     a step naming a key walks that key's subjects in expansion order, a step without one walks
     every expanded subject. Within one subject, wallets that expire soonest come first, wallets
     without ``valid_until`` last, and equal expiries oldest-first.
-
-    The callable gets a list, not a store query, so a custom order works with every store.
     """
     subject_refs = _all_subjects(expanded)
     if not subject_refs:
@@ -232,10 +229,7 @@ async def _locked_candidates(store: Store, candidates: list[Wallet], at: datetim
 
 
 def _expiry_key(wallet: Wallet):
-    """
-    Soonest ``valid_until`` first, wallets that never expire last. ``sorted`` keeps store order for ties.
-    Expiring plan credits are spent before permanent purchased ones.
-    """
+    """Soonest ``valid_until`` first, wallets that never expire last. ``sorted`` keeps store order for ties."""
     return (wallet.valid_until is None, wallet.valid_until or datetime.min)
 
 
@@ -310,10 +304,7 @@ async def _consume(
 
 
 async def _modifier_factor(store: Store, feature: str, subjects: list[SubjectRef], at: datetime) -> Decimal:
-    """
-    The factor of the modifiers that apply; where several apply, the smallest factor is used, the one most
-    favourable to the subject. With ``max``, a discount would be lost whenever another modifier applies.
-    """
+    """The factor of the modifiers that apply; where several apply, the smallest (cheapest) factor is used."""
     if not subjects:
         return Decimal("1")
     factors = await store.find_modifier_factors(feature=feature, subjects=subjects, at=at)
@@ -337,8 +328,7 @@ async def _plan(
     ``subjects`` are expanded with their groups. With ``lock`` every candidate wallet is locked in
     one pass before any balance is read, and a plan switch that has come due is written.
 
-    The feature's ``overdraft`` flag decides whether this use may overdraw; a wallet's ``overdraft_limit``
-    decides how far. A wallet shared by several features keeps its limit unused by a feature without overdraft.
+    The overdraft pass needs the feature's ``overdraft`` flag; a wallet's ``overdraft_limit`` sets how far it goes.
     """
     pending: dict = {}
     expanded = await _expand(store, subjects)
@@ -365,8 +355,7 @@ async def _archive_if_drained(store: Store, wallet: Wallet) -> bool:
     archived.
 
     Not archived: a windowed wallet (its balance is restored each window), a wallet with an
-    ``overdraft_limit`` (it can still be drawn), and a wallet with an ``allotment`` (a plan switch adjusts
-    it, and ``unfulfill`` frees capacity in it). Expired wallets are archived by :func:`archive_expired_wallets`.
+    ``overdraft_limit``, and a wallet with an ``allotment`` (a plan switch adjusts it).
     """
     if wallet.reset_config or wallet.allotment is not None:
         return False
@@ -478,7 +467,7 @@ async def fulfill(
     quantity = Decimal(str(quantity))
     subjects = subjects or {}
     if actor is None and len(subjects) == 1:
-        # Taken before group expansion: a group is never the actor of a member's use.
+        # Taken before group expansion, so a group is never the actor.
         actor = next(iter(subjects.values()))
 
     async with store.unit_of_work():
@@ -901,7 +890,7 @@ async def _reallot(store: Store, wallet: Wallet, new_amount: Decimal, top_up: bo
 #   {"kind": "open", "at": ...}
 #   {"kind": "adjust", "at": ..., "allotment": ..., "top_up": ..., <spec fields>}
 # "close" and "open" take effect through the validity dates. "adjust" is applied on read from its date
-# on and written by the first locked operation on the wallet. Nothing has to run on the effective date.
+# on and written by the first locked operation on the wallet.
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -1089,8 +1078,8 @@ async def plan_switch(
     with :func:`cancel_scheduled_switch` until it takes effect, and a new switch for the same
     subject replaces it.
 
-    Each spec is applied once per subject, also when the same subject is given under several keys: every
-    subject gets its own wallet per spec, since a wallet has one subject.
+    Each spec is applied once per subject (one wallet each), also when the same subject is given under
+    several keys.
     Returns the resulting wallets, kept or opened, per subject in spec order.
 
     Every wallet of the subjects that the switch may change is locked in one pass, in ascending id

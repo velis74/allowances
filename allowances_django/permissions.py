@@ -10,9 +10,7 @@ synchronous functions). Members of a group hold the group's permissions.
 :func:`~allowances.engine.effective_allowances`.
 
 :class:`AllowancesBackend` answers Django's permission checks from those wallets. It has no
-object-level permissions and no deny rules. The ``perm:`` prefix maps a currency back to its permission,
-so listing a user's permissions is one wallet read; a check writes nothing, since templates and the admin
-call ``has_perm`` on every render.
+object-level permissions and no deny rules. A check only reads wallets.
 """
 
 from __future__ import annotations

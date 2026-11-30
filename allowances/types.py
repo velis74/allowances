@@ -26,9 +26,7 @@ class WalletType(StrEnum):
     ``fulfillment_order`` walks wallets by ``(type, subject)`` pairs — so a wallet has to record
     which of the two it belongs to.
 
-    The type only selects which wallets a step draws from; both types are spent the same way, one
-    ``CONSUMPTION`` entry per draw. A right is a grant at rate 0 (see ``_consume`` in
-    ``allowances/engine.py``), not a wallet that is never drawn.
+    The type only selects which wallets a step draws from; both types are drawn the same way.
     """
 
     GRANT = "grant"
@@ -41,9 +39,8 @@ class TransactionKind(StrEnum):
     consumption (balance drawn; zero for a use of a rate-0 right), a transfer (one leg of
     :func:`allowances.engine.transfer`), or a storno (an earlier entry reversed).
 
-    The ledger is append-only: the engine never edits or deletes an entry, and windowed balances and
-    :func:`allowances.engine.consumed` are computed from it. A transfer is not consumption, so it does not
-    count in :func:`allowances.engine.consumed` or :func:`allowances.engine.find_unattached_fulfillment_records`.
+    The engine never edits or deletes an entry. Transfers do not count in :func:`allowances.engine.consumed`
+    or :func:`allowances.engine.find_unattached_fulfillment_records`.
     """
 
     GRANT = "grant"
@@ -66,8 +63,7 @@ class SwitchPolicy(StrEnum):
     kept wallet whose ``reset_config`` is set while the spec's is not, or the other way round, is
     replaced too.
 
-    Keeping the wallet protects capacity wallets (storage, seats) whose balance is limit minus usage:
-    replacing one hands out the full new limit while the usage persists.
+    ``ADJUST`` suits capacity wallets (storage, seats), whose balance is the limit minus the usage.
     """
 
     REPLACE = "replace"
@@ -163,8 +159,8 @@ class Wallet:
 
     def is_valid_at(self, at: datetime) -> bool:
         """
-        Valid in ``[valid_from, valid_until)``. A wallet closed at an instant and its successor opened at
-        that instant cover every instant exactly once; with inclusive bounds both are valid at it.
+        Whether ``at`` is in ``[valid_from, valid_until)``. A wallet closed at ``t`` and its successor opened
+        at ``t`` do not overlap.
         """
         if self.valid_from is not None and self.valid_from > at:
             return False

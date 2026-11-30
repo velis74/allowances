@@ -35,7 +35,7 @@ from tests.api import ThreadedSyncStore
 # time. Requesting `db` inside the fixture is too late, and writes go to the development database without an error.
 COMMITTING = pytest.mark.django_db(transaction=True)
 
-# Engine tests run against every store: a behavioural difference between stores fails a test.
+# Engine tests run against every store.
 DATABASE_STORES = ["django", "django-sync", "adorm-django", "adorm-asyncpg"]
 ALL_STORES = ["memory", *DATABASE_STORES]
 

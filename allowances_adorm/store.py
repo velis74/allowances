@@ -50,16 +50,13 @@ MEMBERSHIP_LOCK_NAME = "membership"
 _NO_KEY_LOCK = "clause.select_for_update.no_key"
 
 
-# The store writes timestamps itself: the native driver runs no Django field defaults.
+# The asyncpg driver runs no Django field defaults, so the store sets timestamps.
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
 def _validity_q(at: datetime) -> Q:
-    """
-    Rows valid at ``at``: ``valid_from`` empty or not after it, ``valid_until`` empty or after it.
-    See ``Wallet.is_valid_at`` in ``allowances/types.py``.
-    """
+    """Rows valid at ``at``, as ``Wallet.is_valid_at`` in ``allowances/types.py``: ``[valid_from, valid_until)``."""
     return (Q(valid_from__isnull=True) | Q(valid_from__lte=at)) & (Q(valid_until__isnull=True) | Q(valid_until__gt=at))
 
 
