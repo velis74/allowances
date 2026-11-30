@@ -1,5 +1,5 @@
 ---
-description: 'What allowances is for, what it leaves to the application, and the main design decisions with links to the decision log.'
+description: 'What allowances is for, what it leaves to the application, and the rationale of its main design rules.'
 ---
 
 # Scope and design
@@ -33,33 +33,31 @@ The consuming application provides:
 
 ## Design decisions
 
-Each design rule is recorded with its rationale in
-[DECISIONS.md](https://github.com/velis74/allowances/blob/main/DECISIONS.md).
+Each rule is stated in a comment where the code applies it; this section gives the rationale that does not fit a
+comment.
 
 - **Dependency-free core with a storage port.** The engine imports only the standard library and reaches storage
-  through the `Store` interface; Django is one backend
-  ([packaging](https://github.com/velis74/allowances/blob/main/DECISIONS.md#one-distribution-with-optional-extras),
-  [archival](https://github.com/velis74/allowances/blob/main/DECISIONS.md#archival-has-two-triggers-and-its-format-belongs-to-the-store)).
+  through the `Store` interface (`allowances/store.py`); Django and adorm are backends. The archive format belongs
+  to the backend: the port has only `archive_wallet`.
+- **One distribution with optional extras.** The `allowances` distribution ships the packages `allowances` (no
+  dependencies), `allowances_django` (extra `[django]`) and `allowances_adorm` (extra `[adorm]`). `pip install
+  allowances` installs nothing else, and the packages that are always released together need no second release
+  process or compatibility matrix.
+- **The name.** An allowance is a permitted quantity (baggage allowance, tax allowance), which covers both a boolean
+  grant and a consumable budget. The library has no invoices or payments, so `billing` does not fit.
 - **Async-first, with a driven synchronous API.** Engine functions and store methods are coroutines; `allowances.sync`
-  runs them to completion without an event loop on a store that never suspends
-  ([async core](https://github.com/velis74/allowances/blob/main/DECISIONS.md#the-core-is-async-first-the-synchronous-api-drives-the-coroutines),
-  [async Django store](https://github.com/velis74/allowances/blob/main/DECISIONS.md#the-asynchronous-django-store-runs-a-unit-of-work-on-a-thread-of-its-own),
-  [adorm store](https://github.com/velis74/allowances/blob/main/DECISIONS.md#the-adorm-store-runs-over-the-django-tables-with-committed-generated-models)).
+  runs them to completion without an event loop on a store that never suspends. One engine source serves both APIs.
+  A second synchronous engine, one generated from the asynchronous source, or a synchronous core wrapped in
+  `sync_to_async` keeps two code paths or adds a thread hop to every call. The asynchronous Django store runs each
+  unit of work on a thread of its own; asynchronous I/O is the adorm store's job.
 - **Definitions in configuration, state in the store.** Features and currencies are names read from a provider;
-  wallets and transactions are rows
-  ([definitions](https://github.com/velis74/allowances/blob/main/DECISIONS.md#definitions-are-names-in-configuration-state-is-rows)).
-- **Append-only ledger with storno.** A reversal is a new storno entry; no ledger entry is edited
-  ([ledger](https://github.com/velis74/allowances/blob/main/DECISIONS.md#the-ledger-is-append-only-a-reversal-is-a-storno-entry)).
+  wallets and transactions are rows. A wallet's currency is a name, not a foreign key, so a provider can read
+  definitions from anywhere.
+- **Append-only ledger with storno.** A reversal is a new storno entry; no ledger entry is edited.
 - **Sliding windows without reset jobs.** A windowed balance is the allotment plus the ledger entries inside the
-  current window
-  ([windows](https://github.com/velis74/allowances/blob/main/DECISIONS.md#windowed-wallets-compute-their-balance-from-the-ledger)).
-- **One global lock order.** Every operation locks all the wallets it uses in one call, in ascending id order
-  ([lock order](https://github.com/velis74/allowances/blob/main/DECISIONS.md#one-global-lock-order)).
+  current window.
+- **One global lock order.** Every operation locks all the wallets it uses in one call, in ascending id order.
 - **Membership expansion.** A subject draws on the wallets of every group it belongs to, after its own; cycles are
-  rejected on write
-  ([fulfilment order](https://github.com/velis74/allowances/blob/main/DECISIONS.md#fulfilment-order-walks-steps-over-expanded-subjects),
-  [membership](https://github.com/velis74/allowances/blob/main/DECISIONS.md#membership-is-acyclic-and-its-changes-are-serialised)).
+  rejected on write.
 - **Permissions as rate-0 grants.** A right is a grant wallet at conversion rate 0; each use is a zero-amount ledger
-  entry, and Django permissions are `perm:` features held this way
-  ([rights](https://github.com/velis74/allowances/blob/main/DECISIONS.md#a-rate-0-grant-is-a-right-each-use-is-a-zero-amount-entry),
-  [Django permissions](https://github.com/velis74/allowances/blob/main/DECISIONS.md#django-permissions-are-perm-features-over-effective_allowances)).
+  entry, and Django permissions are `perm:` features held this way.

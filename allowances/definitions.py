@@ -41,8 +41,9 @@ class CurrencyDefinition:
     """
     A named unit of entitlement.
 
-    ``general=True`` marks a fallback currency (e.g. ``credits``) that any feature accepting it may
-    draw from. ``round_fn`` sets how a fractional cost is rounded to a whole unit:
+    ``general=True`` marks a general-purpose currency (e.g. ``credits``). The engine does not add it to a
+    feature implicitly: a feature draws only from the currencies its sections list, each at its declared
+    rate. ``round_fn`` sets how a fractional cost is rounded to a whole unit:
     ``"floor"``, ``"ceil"``, ``"round"``, or ``None`` to keep fractions.
     """
 

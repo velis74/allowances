@@ -23,6 +23,7 @@ from django.db import models
 from django.utils import timezone
 
 # Ledger amounts: Decimal, 20 digits with 6 decimal places (fractional consumables such as 0.5 credits).
+# Widening decimal_places later needs a data migration of a populated ledger.
 AMOUNT_MAX_DIGITS = 20
 AMOUNT_DECIMAL_PLACES = 6
 
@@ -72,6 +73,7 @@ class Wallet(SubjectFields):
     """
 
     wallet_type = models.CharField(max_length=16, choices=WalletType.choices)
+    # A name, not a foreign key: definitions come from the DefinitionProvider, not from tables of this app.
     currency = models.CharField(
         max_length=NAME_MAX_LENGTH,
         help_text="Name of a currency declared in settings.ALLOWANCES['currencies'].",
@@ -215,6 +217,7 @@ class Transaction(models.Model):
             models.Index(fields=["wallet", "created_at"]),
         ]
         constraints = [
+            # One storno per entry: no entry is refunded twice, even if the record lock in unfulfill fails.
             models.UniqueConstraint(
                 fields=["storno_of"],
                 condition=models.Q(storno_of__isnull=False),
