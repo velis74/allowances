@@ -12,6 +12,8 @@ The module contains no storage code. It operates on a :class:`~allowances.store.
 Every function takes ``store`` first and is a coroutine. A coroutine awaits only store methods: no sleeps,
 locks, tasks or other event-loop primitives. With a store whose methods never suspend, a call therefore
 runs to completion without an event loop, which is how :mod:`allowances.sync` drives it.
+
+Ledger entries are dated with the call's ``at`` (default now).
 """
 
 from __future__ import annotations
@@ -302,7 +304,7 @@ async def _consume(
 
 
 async def _modifier_factor(store: Store, feature: str, subjects: list[SubjectRef], at: datetime) -> Decimal:
-    """The factor of the modifiers that apply; where several apply, the smallest factor is used."""
+    """The factor of the modifiers that apply; where several apply, the smallest (cheapest) factor is used."""
     if not subjects:
         return Decimal("1")
     factors = await store.find_modifier_factors(feature=feature, subjects=subjects, at=at)
@@ -325,6 +327,8 @@ async def _plan(
 
     ``subjects`` are expanded with their groups. With ``lock`` every candidate wallet is locked in
     one pass before any balance is read, and a plan switch that has come due is written.
+
+    The overdraft pass needs the feature's ``overdraft`` flag; a wallet's ``overdraft_limit`` sets how far it goes.
     """
     pending: dict = {}
     expanded = await _expand(store, subjects)
@@ -463,6 +467,7 @@ async def fulfill(
     quantity = Decimal(str(quantity))
     subjects = subjects or {}
     if actor is None and len(subjects) == 1:
+        # Taken before group expansion, so a group is never the actor.
         actor = next(iter(subjects.values()))
 
     async with store.unit_of_work():
@@ -1073,7 +1078,8 @@ async def plan_switch(
     with :func:`cancel_scheduled_switch` until it takes effect, and a new switch for the same
     subject replaces it.
 
-    Each spec is applied once per subject, also when the same subject is given under several keys.
+    Each spec is applied once per subject (one wallet each), also when the same subject is given under
+    several keys.
     Returns the resulting wallets, kept or opened, per subject in spec order.
 
     Every wallet of the subjects that the switch may change is locked in one pass, in ascending id

@@ -45,7 +45,7 @@ MEMBERSHIP_LOCK_NAME = "membership"
 
 
 def _validity_q(at: datetime) -> Q:
-    """Rows valid at ``at``: ``valid_from`` empty or not after it, ``valid_until`` empty or after it."""
+    """Rows valid at ``at``, as ``Wallet.is_valid_at`` in ``allowances/types.py``: ``[valid_from, valid_until)``."""
     return (Q(valid_from__isnull=True) | Q(valid_from__lte=at)) & (Q(valid_until__isnull=True) | Q(valid_until__gt=at))
 
 
@@ -461,7 +461,8 @@ class DjangoQueries:
     def lock_memberships(self) -> None:
         """
         Lock the ``AllowancesLock`` row ``"membership"`` with ``SELECT ... FOR UPDATE`` until the unit of
-        work ends. On SQLite, IMMEDIATE transactions serialise writers and no row is locked.
+        work ends. On SQLite, IMMEDIATE transactions serialise writers and no row is locked. No advisory
+        lock: it exists only on PostgreSQL.
 
         Migration 0004 creates the row; a missing row (for example after the table was flushed) is created
         in the unit of work. When a concurrent unit of work created it and the isolation level hides it

@@ -193,7 +193,8 @@ and asserts it is granted exactly once.
 Supported: Django 5.2 to 6.x (`Django>=5.2,<7`). Local runs use the installed Django. CI tests Django 5.2 on Python
 3.11, 6.0 on 3.12 and 6.1 on 3.13 on Postgres, and 5.2 on 3.11 and 6.1 on 3.13 on SQLite.
 
-`DECISIONS.md` records design decisions and their consequences; read it before changing behaviour.
+Design rules are stated in code comments where they apply; their rationale is in the
+[design guide](https://docs.velis.si/allowances/guide/design). Read both before changing behaviour.
 
 ## Licence
 

@@ -25,6 +25,8 @@ class WalletType(StrEnum):
     A feature may declare a ``grant`` section, a ``consumable`` section, or both, and a
     ``fulfillment_order`` walks wallets by ``(type, subject)`` pairs — so a wallet has to record
     which of the two it belongs to.
+
+    The type only selects which wallets a step draws from; both types are drawn the same way.
     """
 
     GRANT = "grant"
@@ -36,6 +38,9 @@ class TransactionKind(StrEnum):
     A grant (balance added by :func:`allowances.engine.credit` or changed by a plan adjustment), a
     consumption (balance drawn; zero for a use of a rate-0 right), a transfer (one leg of
     :func:`allowances.engine.transfer`), or a storno (an earlier entry reversed).
+
+    The engine never edits or deletes an entry. Transfers do not count in :func:`allowances.engine.consumed`
+    or :func:`allowances.engine.find_unattached_fulfillment_records`.
     """
 
     GRANT = "grant"
@@ -57,6 +62,8 @@ class SwitchPolicy(StrEnum):
     A kept wallet has no ``allotment`` when it was opened under ``REPLACE``; it is then replaced. A
     kept wallet whose ``reset_config`` is set while the spec's is not, or the other way round, is
     replaced too.
+
+    ``ADJUST`` suits capacity wallets (storage, seats), whose balance is the limit minus the usage.
     """
 
     REPLACE = "replace"
@@ -151,6 +158,10 @@ class Wallet:
     scheduled: dict | None = None
 
     def is_valid_at(self, at: datetime) -> bool:
+        """
+        Whether ``at`` is in ``[valid_from, valid_until)``. A wallet closed at ``t`` and its successor opened
+        at ``t`` do not overlap.
+        """
         if self.valid_from is not None and self.valid_from > at:
             return False
         if self.valid_until is not None and self.valid_until <= at:
