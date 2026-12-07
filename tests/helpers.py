@@ -122,3 +122,21 @@ async def wallets_for_subject(store, subject) -> list:
 
     rows = WalletRow.objects.filter(subject_type=subject.type, subject_id=subject.id).order_by("id")
     return [_wallet(row) async for row in rows]
+
+
+async def archived_wallet_subject(store, wallet_id) -> SubjectRef:
+    if _is_memory(store):
+        return next(w.subject for w in store.archived_wallets if w.id == wallet_id)
+    from allowances_django.models import WalletArchive
+
+    row = await WalletArchive.objects.aget(original_wallet_id=wallet_id)
+    return SubjectRef(row.subject_type, row.subject_id)
+
+
+async def archived_transaction_actors(store, wallet_id) -> list:
+    if _is_memory(store):
+        return [t.actor for t in store.archived_transactions if t.wallet_id == wallet_id]
+    from allowances_django.models import TransactionArchive
+
+    rows = TransactionArchive.objects.filter(original_wallet_id=wallet_id).order_by("id")
+    return [SubjectRef(row.actor_type, row.actor_id) if row.actor_type else None async for row in rows]

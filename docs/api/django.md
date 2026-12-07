@@ -20,7 +20,7 @@ from allowances_django.shortcuts import (
     peek, fulfill, attach, unfulfill, plan_switch, cancel_scheduled_switch,
     open_wallet, credit, transfer, adjust_wallet, close_wallet, consumed,
     archive_expired_wallets, find_unattached_fulfillment_records, transactions_for_object,
-    add_member, remove_member, groups_of, effective_allowances,
+    add_member, remove_member, groups_of, effective_allowances, reassign_subject,
 )
 ```
 
@@ -48,6 +48,7 @@ async def remove_member(member, group, *, store=None) -> bool
 async def groups_of(obj, *, store=None) -> list
 async def effective_allowances(subject, *, at=None, wallet_types=None, currencies=None,
                                store=None) -> list[Allowance]
+async def reassign_subject(old, new, *, actors=True, store=None)
 ```
 
 `subjects`, `subject`, `member`, `group`, `actor` and `obj` take model instances or refs, interchangeably. `wallet`,
@@ -61,6 +62,9 @@ object is left out.
 
 `transactions_for_object` is [`allowances.transactions_for_object`](/api/core#transactions-for-object) with the store
 supplied; `obj` is a model instance or an `ObjectRef`, converted as by `attach`.
+
+`reassign_subject` is [`allowances.reassign_subject`](/api/core#reassign-subject) with the store supplied; `old` and
+`new` are model instances or `SubjectRef`s. See [Merging duplicate subjects](/guide/merging-subjects).
 
 `effective_allowances` is [`allowances.effective_allowances`](/api/core#effective-allowances) with the store supplied:
 every live wallet of `subject` (a model instance or a `SubjectRef`) and of its groups, as `Allowance` values whose

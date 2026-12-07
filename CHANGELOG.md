@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.2 — 2026-12-07
+
+### Added
+
+- `reassign_subject(store, old, new, *, actors=True)` (also in `allowances.sync`): moves everything bound to `old` to
+  `new`, for one person or entity recorded as two subjects. Live and archived wallets change holder with their ids,
+  balances and ledger entries unchanged (no entry is written); modifiers and memberships (as member and as group) are
+  moved, a duplicate membership is kept once, and a merge that would form a membership cycle raises
+  `MembershipCycleError` without changing anything. With `actors=True` the actor of every live and archived ledger
+  entry made on behalf of `old` becomes `new`. Runs in one unit of work under the membership lock and the locks of
+  `old`'s live wallets, taken in ascending id.
+- Django: shortcut `reassign_subject(old, new, *, actors=True)` in `allowances_django.shortcuts` and
+  `allowances_django.sync.shortcuts`.
+- Store port: optional methods `subject_wallet_ids(*, subject)` and `reassign_subject(*, old, new, actors)`, not
+  members of the `Store` protocol. `MemoryStore`, both Django stores and `AdormStore` implement them; with a store
+  that lacks them, `reassign_subject` raises `UnsupportedOperationError`.
+- Guide page "Merging duplicate subjects".
+
 ## 0.5.1 — 2026-11-26
 
 ### Added

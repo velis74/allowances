@@ -2,8 +2,8 @@
 The fulfilment engine: ``peek``, ``fulfill``, ``attach``, ``unfulfill``, ``credit``, ``transfer``,
 ``open_wallet``, ``adjust_wallet``, ``close_wallet``, ``consumed``, ``effective_balance``, ``plan_switch``,
 ``cancel_scheduled_switch``, ``effective_allowances``, ``archive_expired_wallets``,
-``find_unattached_fulfillment_records``, ``transactions_for_object``, and the membership functions
-``add_member``, ``remove_member`` and ``groups_of``.
+``find_unattached_fulfillment_records``, ``transactions_for_object``, the membership functions
+``add_member``, ``remove_member`` and ``groups_of``, and ``reassign_subject``.
 
 The module contains no storage code. It operates on a :class:`~allowances.store.Store` and a
 :class:`~allowances.definitions.DefinitionProvider` and runs against any ``Store`` implementation
@@ -1298,3 +1298,62 @@ async def remove_member(store: Store, member: SubjectRef, group: SubjectRef) -> 
     async with store.unit_of_work():
         await store.lock_memberships()
         return await store.remove_membership(member=member, group=group)
+
+
+# -------------------------------------------------------------------------------------------------
+# Merging subjects
+# -------------------------------------------------------------------------------------------------
+
+
+async def _merge_forms_cycle(store: Store, old: SubjectRef, new: SubjectRef) -> bool:
+    """Whether ``old`` and ``new`` taken as one subject would be, directly or transitively, a group of itself."""
+    merged = {old, new}
+    seen = set(merged)
+    level = [old, new]
+    while level:
+        following = []
+        for _member, group in await store.memberships_of(members=level):
+            if group in merged:
+                return True
+            if group not in seen:
+                seen.add(group)
+                following.append(group)
+        level = following
+    return False
+
+
+async def reassign_subject(store: Store, old: SubjectRef, new: SubjectRef, *, actors: bool = True) -> None:
+    """
+    Move everything bound to ``old`` to ``new``, for one person or entity recorded as two subjects.
+
+    - Every wallet held by ``old``, live (open or closed) and archived, is held by ``new``. Balances, negative ones
+      included, and ledger entries stay as they are; no entry is written. A later :func:`unfulfill`, :func:`attach`
+      or :func:`credit` of an operation made under ``old`` works on the moved wallets.
+    - Every modifier of ``old`` applies to ``new``.
+    - Every membership names ``new`` instead of ``old``, as member and as group. A membership ``new`` already has
+      is kept once.
+    - With ``actors=True``, every ledger entry, live and archived, whose actor is ``old`` has the actor ``new``.
+
+    ``old == new`` changes nothing. Raises :class:`~allowances.errors.MembershipCycleError` when the merged
+    memberships would form a cycle (``old`` is a direct or transitive group of ``new``, or the other way round),
+    and :class:`~allowances.errors.UnsupportedOperationError` when the store has no ``subject_wallet_ids`` and
+    ``reassign_subject``. Nothing is changed when it raises.
+
+    Runs in one unit of work. Membership changes are serialised first
+    (:meth:`~allowances.store.Store.lock_memberships`), then the live wallets of ``old`` are locked in one
+    :meth:`~allowances.store.Store.lock_wallets` call. An operation that holds one of those wallets (``credit``,
+    ``fulfill``, ``transfer``, ``unfulfill``) completes first and its effect is moved; one that reaches them later
+    waits and then works on the moved wallets.
+    """
+    if old == new:
+        return
+    wallet_ids = getattr(store, "subject_wallet_ids", None)
+    reassign = getattr(store, "reassign_subject", None)
+    if wallet_ids is None or reassign is None:
+        raise UnsupportedOperationError(f"{type(store).__name__} does not implement reassign_subject")
+    async with store.unit_of_work():
+        await store.lock_memberships()
+        if await _merge_forms_cycle(store, old, new):
+            raise MembershipCycleError(f"{old} cannot be merged into {new}: their memberships would form a cycle")
+        await _lock(store, await wallet_ids(subject=old))
+        await reassign(old=old, new=new, actors=actors)

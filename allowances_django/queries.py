@@ -483,6 +483,41 @@ class DjangoQueries:
                     f"AllowancesLock row {MEMBERSHIP_LOCK_NAME!r} exists but is not visible in this transaction; retry."
                 ) from None
 
+    # -- merging subjects ------------------------------------------------------------------------
+
+    def subject_wallet_ids(self, *, subject: SubjectRef) -> list[object]:
+        return sorted(
+            self._qs(Wallet).filter(subject_type=subject.type, subject_id=subject.id).values_list("pk", flat=True)
+        )
+
+    def reassign_subject(self, *, old: SubjectRef, new: SubjectRef, actors: bool) -> None:
+        for model in (Wallet, WalletArchive, LicenseModifier):
+            self._qs(model).filter(subject_type=old.type, subject_id=old.id).update(
+                subject_type=new.type, subject_id=new.id
+            )
+
+        involving_new = Q(member_type=new.type, member_id=new.id) | Q(group_type=new.type, group_id=new.id)
+        taken = set(
+            self._qs(Membership).filter(involving_new).values_list("member_type", "member_id", "group_type", "group_id")
+        )
+        involving_old = Q(member_type=old.type, member_id=old.id) | Q(group_type=old.type, group_id=old.id)
+        old_key, new_key = (old.type, old.id), (new.type, new.id)
+        for row in self._qs(Membership).filter(involving_old).order_by("created_at", "id"):
+            member, group = (row.member_type, row.member_id), (row.group_type, row.group_id)
+            pair = (*(new_key if member == old_key else member), *(new_key if group == old_key else group))
+            rows = self._qs(Membership).filter(pk=row.pk)
+            if pair in taken:
+                rows.delete()
+                continue
+            taken.add(pair)
+            rows.update(member_type=pair[0], member_id=pair[1], group_type=pair[2], group_id=pair[3])
+
+        if actors:
+            for model in (Transaction, TransactionArchive):
+                self._qs(model).filter(actor_type=old.type, actor_id=old.id).update(
+                    actor_type=new.type, actor_id=new.id
+                )
+
     # -- Django shortcuts ----------------------------------------------------------------------
 
     def resolve(self, ref: SubjectRef | ObjectRef):

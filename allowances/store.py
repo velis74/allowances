@@ -39,6 +39,17 @@ up on the store; the function that needs a missing one raises
 ``async def transactions_for_object(self, *, obj: ObjectRef) -> list[Transaction]``
     Every live transaction whose ``obj`` equals ``obj``, ordered by ``(created_at, id)``. Used by
     :func:`allowances.engine.transactions_for_object`.
+
+``async def subject_wallet_ids(self, *, subject: SubjectRef) -> list[object]``
+    Ids of every live wallet of ``subject``, valid or not, ascending. Used by
+    :func:`allowances.engine.reassign_subject`, together with ``reassign_subject``.
+
+``async def reassign_subject(self, *, old: SubjectRef, new: SubjectRef, actors: bool) -> None``
+    Replace ``old`` with ``new`` as the subject of every live and archived wallet and every modifier, and as member
+    and as group of every membership; a membership that would then exist twice is deleted, the one ``new`` already
+    had is kept. With ``actors``, replace ``old`` with ``new`` as the actor of every live and archived transaction.
+    The engine calls it inside a unit of work, after ``lock_memberships``, a cycle check and ``lock_wallets`` of the
+    ids ``subject_wallet_ids`` returned; ``old`` and ``new`` differ and their merged memberships form no cycle.
 """
 
 from __future__ import annotations

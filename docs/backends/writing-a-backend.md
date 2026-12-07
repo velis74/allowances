@@ -64,6 +64,19 @@ and serves every engine function except [`transactions_for_object`](/api/core#tr
 `UnsupportedOperationError`. The engine adds the stornos of the returned entries itself, through
 `transactions_for_record`.
 
+```python
+    async def subject_wallet_ids(self, *, subject) -> list[object]: ...
+    async def reassign_subject(self, *, old, new, actors: bool) -> None: ...
+```
+
+[`reassign_subject`](/api/core#reassign-subject) needs both; without them it raises `UnsupportedOperationError`.
+`subject_wallet_ids` returns the ids of every live wallet of `subject`, valid or not, ascending. `reassign_subject`
+replaces `old` with `new` as the subject of every live and archived wallet and every modifier, and as member and as
+group of every membership; a membership that would then exist twice is deleted and the one `new` already had is kept.
+With `actors`, it replaces `old` with `new` as the actor of every live and archived transaction. The engine calls it
+inside a unit of work, after `lock_memberships`, its own cycle check and `lock_wallets` over the ids
+`subject_wallet_ids` returned, with `old != new`.
+
 ## Execution
 
 Every method except `unit_of_work` is a coroutine function (`async def`). `unit_of_work()` returns an asynchronous

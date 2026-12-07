@@ -38,6 +38,7 @@ SHORTCUTS = [
     "open_wallet",
     "peek",
     "plan_switch",
+    "reassign_subject",
     "remove_member",
     "transactions_for_object",
     "transfer",

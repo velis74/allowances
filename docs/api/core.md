@@ -254,6 +254,30 @@ Every group `subject` belongs to, directly or through other groups: breadth-firs
 first, in membership creation order; each further depth lists the groups of the previous depth's members in that depth's
 order, each member's groups in creation order. `subject` itself is not included. Terminates on cyclic data.
 
+### `reassign_subject`
+
+```python
+async def reassign_subject(store, old: SubjectRef, new: SubjectRef, *, actors=True) -> None
+```
+
+Moves everything bound to `old` to `new`, for one person or entity recorded as two subjects. See [Merging duplicate
+subjects](/guide/merging-subjects).
+
+- Every wallet held by `old`, live (open or closed) and archived, is held by `new`, with its id, balance (a negative one
+  too) and ledger entries unchanged. No ledger entry is written.
+- Every modifier of `old` applies to `new`.
+- Every membership names `new` instead of `old`, as member and as group; a membership `new` already has is kept once.
+- With `actors=True`, every ledger entry, live and archived, whose `actor` is `old` has the actor `new`.
+
+`old == new` changes nothing. Raises `MembershipCycleError` when the merged memberships would form a cycle (`old` is a
+direct or transitive group of `new`, or the other way round), and `UnsupportedOperationError` when the store does not
+implement the optional `subject_wallet_ids` and `reassign_subject` (see [Store](#store)). Nothing is changed when it
+raises.
+
+Runs in one unit of work: it takes the membership lock (`Store.lock_memberships()`), then locks the live wallets of
+`old` in one `Store.lock_wallets` call, then moves the rows. An operation that holds one of those wallets completes
+first and its effect is moved with the wallet; one that reaches them later waits, then works on the moved wallets.
+
 ### `effective_balance`
 
 ```python
@@ -288,11 +312,12 @@ Locks nothing and writes nothing; like `peek`, it reserves nothing.
 
 ### Lock order
 
-`fulfill`, `unfulfill`, `transfer`, `close_wallet`, `plan_switch`, `cancel_scheduled_switch` and
-`archive_expired_wallets` lock every wallet they use in one `Store.lock_wallets` call, which takes the locks in
-ascending wallet id, before reading the balances they rely on, and lock no further wallet afterwards. `credit` and
-`adjust_wallet` lock their one wallet with `get_wallet(..., lock=True)`. A fulfilment record is locked before its
-wallets. Two operations therefore never wait for each other in a cycle.
+`fulfill`, `unfulfill`, `transfer`, `close_wallet`, `plan_switch`, `cancel_scheduled_switch`,
+`archive_expired_wallets` and `reassign_subject` lock every wallet they use in one `Store.lock_wallets` call, which
+takes the locks in ascending wallet id, before reading the balances they rely on, and lock no further wallet
+afterwards. `credit` and `adjust_wallet` lock their one wallet with `get_wallet(..., lock=True)`. A fulfilment record
+is locked before its wallets. `reassign_subject` takes the membership lock before its wallets; no operation takes the
+membership lock after a wallet. Two operations therefore never wait for each other in a cycle.
 
 ## Types
 
@@ -424,10 +449,11 @@ wallet ids, and [Writing a backend](/backends/writing-a-backend) for the full me
 `unit_of_work` is a coroutine function; `unit_of_work()` returns an asynchronous context manager
 (`async with store.unit_of_work():`). A store whose methods never suspend also serves `allowances.sync`.
 
-`transactions_for_object(*, obj)` is an optional store method, not a member of the protocol, so
-`isinstance(store, Store)` does not depend on it. Without it, the engine function
-[`transactions_for_object`](#transactions-for-object) raises `UnsupportedOperationError`; every other function works.
-All stores shipped with the library implement it.
+`transactions_for_object(*, obj)`, `subject_wallet_ids(*, subject)` and `reassign_subject(*, old, new, actors)` are
+optional store methods, not members of the protocol, so `isinstance(store, Store)` does not depend on them. Without
+`transactions_for_object`, the engine function [`transactions_for_object`](#transactions-for-object) raises
+`UnsupportedOperationError`; without either of the other two, [`reassign_subject`](#reassign-subject) does. Every other
+function works. All stores shipped with the library implement them.
 
 ## `allowances.sync`
 
@@ -436,9 +462,9 @@ The synchronous API; see [Synchronous API](/guide/synchronous).
 Every engine function above, with the same name, signature and docstring, as a plain function that returns what the
 coroutine returns: `add_member`, `adjust_wallet`, `archive_expired_wallets`, `attach`, `cancel_scheduled_switch`,
 `close_wallet`, `consumed`, `credit`, `effective_allowances`, `effective_balance`,
-`find_unattached_fulfillment_records`, `fulfill`, `groups_of`, `open_wallet`, `peek`, `plan_switch`, `remove_member`,
-`transactions_for_object`, `transfer`, `unfulfill`. The types, definitions, errors, `Store` and `window_start` are
-re-exported, the same objects as in `allowances`.
+`find_unattached_fulfillment_records`, `fulfill`, `groups_of`, `open_wallet`, `peek`, `plan_switch`,
+`reassign_subject`, `remove_member`, `transactions_for_object`, `transfer`, `unfulfill`. The types, definitions,
+errors, `Store` and `window_start` are re-exported, the same objects as in `allowances`.
 
 The store passed must never suspend; a call that suspends raises `StoreSuspendedError`.
 
