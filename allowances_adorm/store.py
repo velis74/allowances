@@ -528,14 +528,18 @@ class AdormStore:
 
     # -- merging subjects ------------------------------------------------------------------------
 
-    async def subject_wallet_ids(self, *, subject: SubjectRef) -> list[object]:
-        rows = (
-            self._m(Wallet)
-            .filter(subject_type=subject.type, subject_id=subject.id)
-            .order_by("id")
-            .values_list("id", flat=True)
-        )
-        return [pk async for pk in rows]
+    async def subject_wallet_ids(self, *, subject: SubjectRef, actors: bool) -> list[object]:
+        held = self._m(Wallet).filter(subject_type=subject.type, subject_id=subject.id).values_list("id", flat=True)
+        ids = {pk async for pk in held}
+        if actors:
+            acted = (
+                self._m(Transaction)
+                .filter(actor_type=subject.type, actor_id=subject.id)
+                .values_list("wallet_id", flat=True)
+                .distinct()
+            )
+            ids |= {pk async for pk in acted}
+        return sorted(ids)
 
     async def reassign_subject(self, *, old: SubjectRef, new: SubjectRef, actors: bool) -> None:
         for model in (Wallet, WalletArchive, LicenseModifier):

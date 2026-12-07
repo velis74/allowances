@@ -1355,5 +1355,5 @@ async def reassign_subject(store: Store, old: SubjectRef, new: SubjectRef, *, ac
         await store.lock_memberships()
         if await _merge_forms_cycle(store, old, new):
             raise MembershipCycleError(f"{old} cannot be merged into {new}: their memberships would form a cycle")
-        await _lock(store, await wallet_ids(subject=old))
+        await _lock(store, await wallet_ids(subject=old, actors=actors))
         await reassign(old=old, new=new, actors=actors)

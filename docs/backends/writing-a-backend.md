@@ -65,12 +65,13 @@ and serves every engine function except [`transactions_for_object`](/api/core#tr
 `transactions_for_record`.
 
 ```python
-    async def subject_wallet_ids(self, *, subject) -> list[object]: ...
+    async def subject_wallet_ids(self, *, subject, actors: bool) -> list[object]: ...
     async def reassign_subject(self, *, old, new, actors: bool) -> None: ...
 ```
 
 [`reassign_subject`](/api/core#reassign-subject) needs both; without them it raises `UnsupportedOperationError`.
-`subject_wallet_ids` returns the ids of every live wallet of `subject`, valid or not, ascending. `reassign_subject`
+`subject_wallet_ids` returns the ids of every live wallet of `subject`, valid or not, and with `actors` also of every
+live wallet holding a transaction whose actor is `subject`; ascending, each once. `reassign_subject`
 replaces `old` with `new` as the subject of every live and archived wallet and every modifier, and as member and as
 group of every membership; a membership that would then exist twice is deleted and the one `new` already had is kept.
 With `actors`, it replaces `old` with `new` as the actor of every live and archived transaction. The engine calls it

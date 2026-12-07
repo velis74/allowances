@@ -449,7 +449,7 @@ wallet ids, and [Writing a backend](/backends/writing-a-backend) for the full me
 `unit_of_work` is a coroutine function; `unit_of_work()` returns an asynchronous context manager
 (`async with store.unit_of_work():`). A store whose methods never suspend also serves `allowances.sync`.
 
-`transactions_for_object(*, obj)`, `subject_wallet_ids(*, subject)` and `reassign_subject(*, old, new, actors)` are
+`transactions_for_object(*, obj)`, `subject_wallet_ids(*, subject, actors)` and `reassign_subject(*, old, new, actors)` are
 optional store methods, not members of the protocol, so `isinstance(store, Store)` does not depend on them. Without
 `transactions_for_object`, the engine function [`transactions_for_object`](#transactions-for-object) raises
 `UnsupportedOperationError`; without either of the other two, [`reassign_subject`](#reassign-subject) does. Every other

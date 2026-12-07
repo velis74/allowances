@@ -496,10 +496,14 @@ class DjangoQueries:
 
     # -- merging subjects ------------------------------------------------------------------------
 
-    def subject_wallet_ids(self, *, subject: SubjectRef) -> list[object]:
-        return sorted(
+    def subject_wallet_ids(self, *, subject: SubjectRef, actors: bool) -> list[object]:
+        ids = set(
             self._qs(Wallet).filter(subject_type=subject.type, subject_id=subject.id).values_list("pk", flat=True)
         )
+        if actors:
+            acted = self._qs(Transaction).filter(actor_type=subject.type, actor_id=subject.id)
+            ids.update(acted.values_list("wallet_id", flat=True).distinct())
+        return sorted(ids)
 
     def reassign_subject(self, *, old: SubjectRef, new: SubjectRef, actors: bool) -> None:
         for model in (Wallet, WalletArchive, LicenseModifier):

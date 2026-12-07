@@ -313,8 +313,11 @@ class MemoryStore:
 
     # -- merging subjects ------------------------------------------------------------------------
 
-    async def subject_wallet_ids(self, *, subject: SubjectRef) -> list[object]:
-        return sorted(wallet.id for wallet in self._wallets.values() if wallet.subject == subject)
+    async def subject_wallet_ids(self, *, subject: SubjectRef, actors: bool) -> list[object]:
+        ids = {wallet.id for wallet in self._wallets.values() if wallet.subject == subject}
+        if actors:
+            ids |= {txn.wallet_id for txn in self._transactions.values() if txn.actor == subject}
+        return sorted(ids)
 
     async def reassign_subject(self, *, old: SubjectRef, new: SubjectRef, actors: bool) -> None:
         def held(item):

@@ -40,9 +40,10 @@ up on the store; the function that needs a missing one raises
     Every live transaction whose ``obj`` equals ``obj``, ordered by ``(created_at, id)``. Used by
     :func:`allowances.engine.transactions_for_object`.
 
-``async def subject_wallet_ids(self, *, subject: SubjectRef) -> list[object]``
-    Ids of every live wallet of ``subject``, valid or not, ascending. Used by
-    :func:`allowances.engine.reassign_subject`, together with ``reassign_subject``.
+``async def subject_wallet_ids(self, *, subject: SubjectRef, actors: bool) -> list[object]``
+    Ids of every live wallet of ``subject``, valid or not, and with ``actors`` also of every live wallet holding a
+    transaction whose actor is ``subject``; ascending, each once. Used by :func:`allowances.engine.reassign_subject`,
+    together with ``reassign_subject``.
 
 ``async def reassign_subject(self, *, old: SubjectRef, new: SubjectRef, actors: bool) -> None``
     Replace ``old`` with ``new`` as the subject of every live and archived wallet and every modifier, and as member

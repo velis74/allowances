@@ -15,10 +15,12 @@ import pytest
 from django.db import connection
 
 from allowances.types import ObjectRef, SubjectRef
-from allowances_django.models import Transaction, Wallet
+from allowances_django.models import Transaction, TransactionArchive, Wallet
 from tests.api import (
     add_member,
+    archive_expired_wallets,
     attach,
+    close_wallet,
     credit,
     fulfill,
     reassign_subject,
@@ -173,3 +175,33 @@ async def test_an_attach_and_a_merge_over_the_same_entries_do_not_deadlock(store
     assert (await Wallet.objects.aget(pk=wallet.id)).subject_id == NEW.id
     entries = [(t.actor_id, t.object_id) async for t in Transaction.objects.filter(record__guid=guid).order_by("id")]
     assert entries == [(NEW.id, "1"), (NEW.id, "1")]
+
+
+@postgresql_only
+async def test_archival_waits_for_a_merge_that_moves_actors_of_the_wallet(store_factory):
+    store = store_factory()
+    archived = await _open(store, TEAM, "0")
+    await credit(store, archived.id, Decimal("1"), actor=OLD)
+    await close_wallet(store, archived.id)
+    assert await archive_expired_wallets(store) == 1
+    archived_entry = await TransactionArchive.objects.filter(original_wallet_id=archived.id).aget()
+    closed = await _open(store, TEAM, "0")
+    await credit(store, closed.id, Decimal("1"), actor=OLD)
+    await close_wallet(store, closed.id)
+
+    merging, archiving = store_factory(1), store_factory(2)
+    # The merge waits at the archived entries with the team's wallet locked, archival waits for that wallet.
+    with _row_held("allowances_transactionarchive", archived_entry.pk):
+        merged = asyncio.create_task(reassign_subject(merging, OLD, NEW))
+        await asyncio.sleep(BLOCKED_FOR)
+        archival = asyncio.create_task(archive_expired_wallets(archiving))
+        await asyncio.sleep(BLOCKED_FOR)
+        assert not archival.done(), "archival did not wait for the merge"
+
+    _, count = await asyncio.wait_for(asyncio.gather(merged, archival), 30)
+    assert count == 1
+    actors = [
+        (row.actor_type, row.actor_id)
+        async for row in TransactionArchive.objects.filter(original_wallet_id__in=[archived.id, closed.id])
+    ]
+    assert actors == [(NEW.type, NEW.id), (NEW.type, NEW.id)]

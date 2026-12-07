@@ -10,18 +10,16 @@
   moved, a duplicate membership is kept once, and a merge that would form a membership cycle raises
   `MembershipCycleError` without changing anything. With `actors=True` the actor of every live and archived ledger
   entry made on behalf of `old` becomes `new`. Runs in one unit of work under the membership lock and the locks of
-  `old`'s live wallets, taken in ascending id.
+  `old`'s live wallets (with `actors=True` also of the live wallets holding an entry made by `old`), taken in
+  ascending id. The entries whose actor changes are locked in ascending id, and `attach` locks the entries it
+  changes in the same order (store port: `attach_object` and `reassign_subject` lock them so), so the two do not
+  deadlock.
 - Django: shortcut `reassign_subject(old, new, *, actors=True)` in `allowances_django.shortcuts` and
   `allowances_django.sync.shortcuts`.
-- Store port: optional methods `subject_wallet_ids(*, subject)` and `reassign_subject(*, old, new, actors)`, not
+- Store port: optional methods `subject_wallet_ids(*, subject, actors)` and `reassign_subject(*, old, new, actors)`, not
   members of the `Store` protocol. `MemoryStore`, both Django stores and `AdormStore` implement them; with a store
   that lacks them, `reassign_subject` raises `UnsupportedOperationError`.
 - Guide page "Merging duplicate subjects".
-
-### Fixed
-
-- `attach` locks the ledger entries it changes in ascending id (both Django stores, `AdormStore`), so it cannot deadlock
-  with another statement that locks the same entries in id order. The store port documents this for `attach_object`.
 
 ## 0.5.1 — 2026-11-26
 
