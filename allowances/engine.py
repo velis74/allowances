@@ -1324,26 +1324,12 @@ async def _merge_forms_cycle(store: Store, old: SubjectRef, new: SubjectRef) -> 
 
 async def reassign_subject(store: Store, old: SubjectRef, new: SubjectRef, *, actors: bool = True) -> None:
     """
-    Move everything bound to ``old`` to ``new``, for one person or entity recorded as two subjects.
+    Move every wallet, modifier and membership of ``old`` to ``new``, and with ``actors`` the actor of every ledger
+    entry made by ``old``, in one unit of work. ``old == new`` changes nothing.
 
-    - Every wallet held by ``old``, live (open or closed) and archived, is held by ``new``. Balances, negative ones
-      included, and ledger entries stay as they are; no entry is written. A later :func:`unfulfill`, :func:`attach`
-      or :func:`credit` of an operation made under ``old`` works on the moved wallets.
-    - Every modifier of ``old`` applies to ``new``.
-    - Every membership names ``new`` instead of ``old``, as member and as group. A membership ``new`` already has
-      is kept once.
-    - With ``actors=True``, every ledger entry, live and archived, whose actor is ``old`` has the actor ``new``.
-
-    ``old == new`` changes nothing. Raises :class:`~allowances.errors.MembershipCycleError` when the merged
-    memberships would form a cycle (``old`` is a direct or transitive group of ``new``, or the other way round),
-    and :class:`~allowances.errors.UnsupportedOperationError` when the store has no ``subject_wallet_ids`` and
-    ``reassign_subject``. Nothing is changed when it raises.
-
-    Runs in one unit of work. Membership changes are serialised first
-    (:meth:`~allowances.store.Store.lock_memberships`), then the live wallets of ``old`` are locked in one
-    :meth:`~allowances.store.Store.lock_wallets` call. An operation that holds one of those wallets (``credit``,
-    ``fulfill``, ``transfer``, ``unfulfill``) completes first and its effect is moved; one that reaches them later
-    waits and then works on the moved wallets.
+    Raises :class:`~allowances.errors.MembershipCycleError` when the merged memberships would form a cycle, and
+    :class:`~allowances.errors.UnsupportedOperationError` when the store has no ``subject_wallet_ids`` or
+    ``reassign_subject``; nothing is changed then.
     """
     if old == new:
         return
