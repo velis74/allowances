@@ -18,6 +18,11 @@
   that lacks them, `reassign_subject` raises `UnsupportedOperationError`.
 - Guide page "Merging duplicate subjects".
 
+### Fixed
+
+- `attach` locks the ledger entries it changes in ascending id (both Django stores, `AdormStore`), so it cannot deadlock
+  with another statement that locks the same entries in id order. The store port documents this for `attach_object`.
+
 ## 0.5.1 — 2026-11-26
 
 ### Added

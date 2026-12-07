@@ -80,6 +80,15 @@ def _locked(qs):
     return qs.select_for_update() if connections[qs.db].features.has_select_for_update else qs
 
 
+def _lock_in_id_order(rows) -> None:
+    """
+    Lock the selected rows with ``FOR NO KEY UPDATE`` in ascending id where the backend supports it. An ``UPDATE``
+    alone locks its rows in scan order, and two of them over the same rows in different orders deadlock.
+    """
+    if connections[rows.db].features.has_select_for_no_key_update:
+        list(rows.select_for_update(no_key=True).order_by("id").values_list("pk", flat=True))
+
+
 def to_wallet(row: Wallet) -> CoreWallet:
     """Row to value object."""
     return CoreWallet(
@@ -384,7 +393,9 @@ class DjangoQueries:
         return [to_transaction(row) for row in qs]
 
     def attach_object(self, *, transaction_ids: Sequence[object], obj: ObjectRef) -> None:
-        self._qs(Transaction).filter(pk__in=list(transaction_ids)).update(object_type=obj.type, object_id=obj.id)
+        rows = self._qs(Transaction).filter(pk__in=list(transaction_ids))
+        _lock_in_id_order(rows)
+        rows.update(object_type=obj.type, object_id=obj.id)
 
     # -- fulfilment records -------------------------------------------------------------------
 
@@ -514,9 +525,9 @@ class DjangoQueries:
 
         if actors:
             for model in (Transaction, TransactionArchive):
-                self._qs(model).filter(actor_type=old.type, actor_id=old.id).update(
-                    actor_type=new.type, actor_id=new.id
-                )
+                rows = self._qs(model).filter(actor_type=old.type, actor_id=old.id)
+                _lock_in_id_order(rows)
+                rows.update(actor_type=new.type, actor_id=new.id)
 
     # -- Django shortcuts ----------------------------------------------------------------------
 

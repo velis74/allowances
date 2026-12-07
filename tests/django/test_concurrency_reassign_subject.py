@@ -5,16 +5,25 @@ first, and the other then sees its result. Each test runs once per store that ke
 """
 
 import asyncio
+import uuid
 
+from contextlib import contextmanager
 from decimal import Decimal
 
 import pytest
 
 from django.db import connection
 
-from allowances.types import SubjectRef
+from allowances.types import ObjectRef, SubjectRef
 from allowances_django.models import Transaction, Wallet
-from tests.api import add_member, credit, reassign_subject
+from tests.api import (
+    add_member,
+    attach,
+    credit,
+    fulfill,
+    reassign_subject,
+)
+from tests.conftest import CREDITS, provider_with
 
 pytestmark = pytest.mark.skipif(
     not connection.features.has_select_for_update, reason="needs row locks (SELECT ... FOR UPDATE)"
@@ -22,6 +31,8 @@ pytestmark = pytest.mark.skipif(
 
 OLD, NEW = SubjectRef("auth.user", 1), SubjectRef("auth.user", 2)
 TEAM = SubjectRef("team", 1)
+
+postgresql_only = pytest.mark.skipif(connection.vendor != "postgresql", reason="holds row locks over a raw connection")
 
 #: Seconds the second caller is given to finish while the first holds its lock; it must still be waiting after it.
 BLOCKED_FOR = 0.5
@@ -99,3 +110,66 @@ async def test_a_membership_change_waits_for_the_merge(store_factory):
 
     pairs = await merging.memberships_of(members=[OLD, NEW])
     assert pairs == [(NEW, TEAM)]
+
+
+def _raw_connection():
+    """A separate PostgreSQL connection to the test database, outside Django and the stores."""
+    import psycopg
+
+    settings = connection.settings_dict
+    return psycopg.connect(
+        dbname=settings["NAME"],
+        user=settings["USER"],
+        password=settings["PASSWORD"],
+        host=settings["HOST"],
+        port=settings["PORT"],
+    )
+
+
+@contextmanager
+def _row_held(table, pk):
+    """Hold ``FOR UPDATE`` on one row of ``table`` from a separate connection until the block ends."""
+    with _raw_connection() as raw:
+        raw.execute(f"SELECT id FROM {table} WHERE id = %s FOR UPDATE", [pk])  # noqa: S608
+        yield
+
+
+@postgresql_only
+async def test_an_attach_and_a_merge_over_the_same_entries_do_not_deadlock(store_factory):
+    store = store_factory()
+    provider = provider_with(
+        features={
+            "send_email": {
+                "consumable": {"currencies": ["credits"]},
+                "subjects": {"user"},
+                "fulfillment_order": [("consumable", "user")],
+            }
+        },
+        currencies=CREDITS,
+    )
+    wallet = await _open(store, OLD, "100")
+    other = await _open(store, SubjectRef("auth.user", 3), "100")
+    guid = uuid.uuid4()
+    first = (await fulfill(store, "send_email", 1, {"user": OLD}, provider, guid=guid)).transactions[0].id
+    # Rows of another actor, so the planner reads ``id IN (...)`` through the primary key index, in id order.
+    await Transaction.objects.abulk_create(
+        [Transaction(wallet_id=other.id, kind="grant", amount=Decimal("1")) for _ in range(5000)]
+    )
+    await fulfill(store, "send_email", 1, {"user": OLD}, provider, guid=guid)
+    with _raw_connection() as raw:
+        raw.autocommit = True
+        # A new row version of the first entry lies behind the second one, so a sequential scan meets the second first.
+        raw.execute("UPDATE allowances_transaction SET feature = feature WHERE id = %s", [first])
+        raw.execute("ANALYZE allowances_transaction")
+
+    attaching, merging = store_factory(1), store_factory(2)
+    with _row_held("allowances_transaction", first):
+        attached = asyncio.create_task(attach(attaching, guid, ObjectRef("mail.message", 1)))
+        await asyncio.sleep(BLOCKED_FOR)
+        merged = asyncio.create_task(reassign_subject(merging, OLD, NEW))
+        await asyncio.sleep(BLOCKED_FOR)
+
+    await asyncio.wait_for(asyncio.gather(attached, merged), 30)
+    assert (await Wallet.objects.aget(pk=wallet.id)).subject_id == NEW.id
+    entries = [(t.actor_id, t.object_id) async for t in Transaction.objects.filter(record__guid=guid).order_by("id")]
+    assert entries == [(NEW.id, "1"), (NEW.id, "1")]

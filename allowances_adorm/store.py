@@ -156,6 +156,14 @@ class AdormStore:
         profile = await profiles.resolve(self.session().using)
         return construct in profile.get_driver().capabilities_for(profile).constructs
 
+    async def _lock_in_id_order(self, rows) -> None:
+        """
+        Lock the selected rows with ``FOR NO KEY UPDATE`` in ascending id where the profile supports it. An
+        ``UPDATE`` alone locks its rows in scan order, and two of them over the same rows in different orders deadlock.
+        """
+        if await self._has(_NO_KEY_LOCK):
+            [pk async for pk in rows.select_for_update(no_key=True).order_by("id").values_list("id", flat=True)]
+
     async def _record_id(self, guid: uuid.UUID | None) -> int | None:
         if guid is None:
             return None
@@ -431,7 +439,9 @@ class AdormStore:
     async def attach_object(self, *, transaction_ids: Sequence[object], obj: ObjectRef) -> None:
         ids = list(transaction_ids)
         if ids:
-            await self._m(Transaction).filter(id__in=ids).update(object_type=obj.type, object_id=obj.id)
+            rows = self._m(Transaction).filter(id__in=ids)
+            await self._lock_in_id_order(rows)
+            await rows.update(object_type=obj.type, object_id=obj.id)
 
     # -- fulfilment records -------------------------------------------------------------------
 
@@ -557,11 +567,9 @@ class AdormStore:
 
         if actors:
             for model in (Transaction, TransactionArchive):
-                await (
-                    self._m(model)
-                    .filter(actor_type=old.type, actor_id=old.id)
-                    .update(actor_type=new.type, actor_id=new.id)
-                )
+                rows = self._m(model).filter(actor_type=old.type, actor_id=old.id)
+                await self._lock_in_id_order(rows)
+                await rows.update(actor_type=new.type, actor_id=new.id)
 
     # -- Django shortcuts ----------------------------------------------------------------------
 
