@@ -440,8 +440,9 @@ class AdormStore:
         ids = list(transaction_ids)
         if ids:
             rows = self._m(Transaction).filter(id__in=ids)
-            await self._lock_in_id_order(rows)
-            await rows.update(object_type=obj.type, object_id=obj.id)
+            async with self.session().atomic():  # row locks need a transaction
+                await self._lock_in_id_order(rows)
+                await rows.update(object_type=obj.type, object_id=obj.id)
 
     # -- fulfilment records -------------------------------------------------------------------
 

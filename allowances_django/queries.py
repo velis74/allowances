@@ -394,8 +394,9 @@ class DjangoQueries:
 
     def attach_object(self, *, transaction_ids: Sequence[object], obj: ObjectRef) -> None:
         rows = self._qs(Transaction).filter(pk__in=list(transaction_ids))
-        _lock_in_id_order(rows)
-        rows.update(object_type=obj.type, object_id=obj.id)
+        with db_transaction.atomic(using=rows.db, savepoint=False):  # row locks need a transaction
+            _lock_in_id_order(rows)
+            rows.update(object_type=obj.type, object_id=obj.id)
 
     # -- fulfilment records -------------------------------------------------------------------
 
