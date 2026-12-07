@@ -275,7 +275,8 @@ implement the optional `subject_wallet_ids` and `reassign_subject` (see [Store](
 raises.
 
 Runs in one unit of work: it takes the membership lock (`Store.lock_memberships()`), then locks the live wallets of
-`old` in one `Store.lock_wallets` call, then moves the rows. An operation that holds one of those wallets completes
+`old`, and with `actors=True` the live wallets holding an entry whose actor is `old`, in one `Store.lock_wallets` call,
+then moves the rows. An operation that holds one of those wallets completes
 first and its effect is moved with the wallet; one that reaches them later waits, then works on the moved wallets. A
 wallet or ledger entry of `old` committed after the merge has updated the rows stays with `old`; see [Concurrent
 operations](/guide/merging-subjects#concurrent-operations).
@@ -319,7 +320,14 @@ Locks nothing and writes nothing; like `peek`, it reserves nothing.
 takes the locks in ascending wallet id, before reading the balances they rely on, and lock no further wallet
 afterwards. `credit` and `adjust_wallet` lock their one wallet with `get_wallet(..., lock=True)`. A fulfilment record
 is locked before its wallets. `reassign_subject` takes the membership lock before its wallets; no operation takes the
-membership lock after a wallet. Two operations therefore never wait for each other in a cycle.
+membership lock after a wallet. `attach` and `reassign_subject` lock the ledger entries they change in ascending id,
+after any wallet they lock; no operation locks a wallet after a ledger entry.
+
+The row update of `reassign_subject` also locks every wallet of `old` committed after its `lock_wallets` call. Such a
+wallet has a higher id than the locked ones unless its id was assigned before theirs and it committed later. Only then
+can two operations wait for each other: one that holds that wallet and waits for a wallet the merge holds (a `fulfill`
+or `transfer` over both). The database detects the cycle and aborts one of the two units of work with a deadlock
+error; it can be retried. Apart from this case, two operations never wait for each other in a cycle.
 
 ## Types
 

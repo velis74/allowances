@@ -21,7 +21,8 @@ lock states this limitation in its documentation.
 :meth:`Store.lock_wallets` call, before reading the balances it relies on, and locks no further
 wallet afterwards. ``lock_wallets`` takes the locks in ascending wallet id, so two operations never
 wait for each other in a cycle. Wallet ids of one store must therefore be mutually comparable.
-A fulfilment record is locked before its wallets.
+A fulfilment record is locked before its wallets. ``attach_object`` and ``reassign_subject`` lock the transactions
+they change in ascending id before changing them.
 
 **Execution.** Every method except ``unit_of_work`` is a coroutine function; ``unit_of_work`` returns an
 asynchronous context manager. A store whose methods and context manager never suspend (their bodies await
@@ -213,7 +214,7 @@ class Store(Protocol):
         ...
 
     async def attach_object(self, *, transaction_ids: Sequence[object], obj: ObjectRef) -> None:
-        """Set ``obj`` on the given transactions."""
+        """Set ``obj`` on the given transactions, locking them in ascending id first."""
         ...
 
     # -- fulfilment records -------------------------------------------------------------------

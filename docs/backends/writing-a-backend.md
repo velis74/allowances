@@ -127,7 +127,10 @@ configured. Single-threaded tests do not detect this.
 current state in that order; a duplicated id comes back once, archived and unknown ids are left out. The engine passes
 every wallet an operation uses in one call and locks no further wallet afterwards, so a backend that takes the locks in
 that order cannot deadlock two operations against each other. Wallet ids of one store must be mutually comparable. On
-a relational store this is `SELECT ... WHERE id IN (...) ORDER BY id FOR UPDATE`.
+a relational store this is `SELECT ... WHERE id IN (...) ORDER BY id FOR UPDATE`. `attach_object` and
+`reassign_subject` lock the transactions they change in ascending id before changing them (`ORDER BY id FOR NO KEY
+UPDATE`): an `UPDATE` alone locks its rows in scan order, and two of them over the same rows in different orders
+deadlock.
 
 ## Further requirements
 
