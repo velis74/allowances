@@ -38,6 +38,7 @@ from allowances.engine import (
     open_wallet,
     peek,
     plan_switch,
+    reassign_subject,
     remove_member,
     transactions_for_object,
     transfer,
@@ -72,7 +73,7 @@ from allowances.types import (
 )
 from allowances.windows import window_start
 
-__version__ = "0.5.1"
+__version__ = "0.5.2"
 
 __all__ = [
     "Allowance",
@@ -120,6 +121,7 @@ __all__ = [
     "open_wallet",
     "peek",
     "plan_switch",
+    "reassign_subject",
     "remove_member",
     "transactions_for_object",
     "transfer",

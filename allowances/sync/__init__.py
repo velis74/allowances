@@ -72,6 +72,7 @@ groups_of = synchronous(_engine.groups_of)
 open_wallet = synchronous(_engine.open_wallet)
 peek = synchronous(_engine.peek)
 plan_switch = synchronous(_engine.plan_switch)
+reassign_subject = synchronous(_engine.reassign_subject)
 remove_member = synchronous(_engine.remove_member)
 transactions_for_object = synchronous(_engine.transactions_for_object)
 transfer = synchronous(_engine.transfer)
@@ -123,6 +124,7 @@ __all__ = [
     "open_wallet",
     "peek",
     "plan_switch",
+    "reassign_subject",
     "remove_member",
     "transactions_for_object",
     "transfer",

@@ -311,6 +311,41 @@ class MemoryStore:
     async def lock_memberships(self) -> None:
         """A no-op: ``unit_of_work`` already holds the store-wide lock."""
 
+    # -- merging subjects ------------------------------------------------------------------------
+
+    async def subject_wallet_ids(self, *, subject: SubjectRef, actors: bool) -> list[object]:
+        ids = {wallet.id for wallet in self._wallets.values() if wallet.subject == subject}
+        if actors:
+            ids |= {txn.wallet_id for txn in self._transactions.values() if txn.actor == subject}
+        return sorted(ids)
+
+    async def reassign_subject(self, *, old: SubjectRef, new: SubjectRef, actors: bool) -> None:
+        def held(item):
+            return replace(item, subject=new) if item.subject == old else item
+
+        self._wallets = {wallet_id: held(wallet) for wallet_id, wallet in self._wallets.items()}
+        self.archived_wallets = [held(wallet) for wallet in self.archived_wallets]
+        self._modifiers = [held(modifier) for modifier in self._modifiers]
+
+        taken = {pair for pair in self._memberships if old not in pair}
+        memberships = []
+        for pair in self._memberships:
+            if old in pair:
+                pair = tuple(new if subject == old else subject for subject in pair)
+                if pair in taken:
+                    continue
+                taken.add(pair)
+            memberships.append(pair)
+        self._memberships = memberships
+
+        if actors:
+
+            def acted(txn):
+                return replace(txn, actor=new) if txn.actor == old else txn
+
+            self._transactions = {txn_id: acted(txn) for txn_id, txn in self._transactions.items()}
+            self.archived_transactions = [acted(txn) for txn in self.archived_transactions]
+
     # -- modifiers -----------------------------------------------------------------------------
 
     async def add_modifier(

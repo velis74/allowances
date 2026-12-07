@@ -64,6 +64,20 @@ and serves every engine function except [`transactions_for_object`](/api/core#tr
 `UnsupportedOperationError`. The engine adds the stornos of the returned entries itself, through
 `transactions_for_record`.
 
+```python
+    async def subject_wallet_ids(self, *, subject, actors: bool) -> list[object]: ...
+    async def reassign_subject(self, *, old, new, actors: bool) -> None: ...
+```
+
+[`reassign_subject`](/api/core#reassign-subject) needs both; without them it raises `UnsupportedOperationError`.
+`subject_wallet_ids` returns the ids of every live wallet of `subject`, valid or not, and with `actors` also of every
+live wallet holding a transaction whose actor is `subject`; ascending, each once. `reassign_subject`
+replaces `old` with `new` as the subject of every live and archived wallet and every modifier, and as member and as
+group of every membership; a membership that would then exist twice is deleted and the one `new` already had is kept.
+With `actors`, it replaces `old` with `new` as the actor of every live and archived transaction. The engine calls it
+inside a unit of work, after `lock_memberships`, its own cycle check and `lock_wallets` over the ids
+`subject_wallet_ids` returned, with `old != new`.
+
 ## Execution
 
 Every method except `unit_of_work` is a coroutine function (`async def`). `unit_of_work()` returns an asynchronous
@@ -113,7 +127,10 @@ configured. Single-threaded tests do not detect this.
 current state in that order; a duplicated id comes back once, archived and unknown ids are left out. The engine passes
 every wallet an operation uses in one call and locks no further wallet afterwards, so a backend that takes the locks in
 that order cannot deadlock two operations against each other. Wallet ids of one store must be mutually comparable. On
-a relational store this is `SELECT ... WHERE id IN (...) ORDER BY id FOR UPDATE`.
+a relational store this is `SELECT ... WHERE id IN (...) ORDER BY id FOR UPDATE`. `attach_object` and
+`reassign_subject` lock the transactions they change in ascending id before changing them (`ORDER BY id FOR NO KEY
+UPDATE`): an `UPDATE` alone locks its rows in scan order, and two of them over the same rows in different orders
+deadlock.
 
 ## Further requirements
 

@@ -21,7 +21,8 @@ lock states this limitation in its documentation.
 :meth:`Store.lock_wallets` call, before reading the balances it relies on, and locks no further
 wallet afterwards. ``lock_wallets`` takes the locks in ascending wallet id, so two operations never
 wait for each other in a cycle. Wallet ids of one store must therefore be mutually comparable.
-A fulfilment record is locked before its wallets.
+A fulfilment record is locked before its wallets. ``attach_object`` and ``reassign_subject`` lock the transactions
+they change in ascending id before changing them.
 
 **Execution.** Every method except ``unit_of_work`` is a coroutine function; ``unit_of_work`` returns an
 asynchronous context manager. A store whose methods and context manager never suspend (their bodies await
@@ -39,6 +40,18 @@ up on the store; the function that needs a missing one raises
 ``async def transactions_for_object(self, *, obj: ObjectRef) -> list[Transaction]``
     Every live transaction whose ``obj`` equals ``obj``, ordered by ``(created_at, id)``. Used by
     :func:`allowances.engine.transactions_for_object`.
+
+``async def subject_wallet_ids(self, *, subject: SubjectRef, actors: bool) -> list[object]``
+    Ids of every live wallet of ``subject``, valid or not, and with ``actors`` also of every live wallet holding a
+    transaction whose actor is ``subject``; ascending, each once. Used by :func:`allowances.engine.reassign_subject`,
+    together with ``reassign_subject``.
+
+``async def reassign_subject(self, *, old: SubjectRef, new: SubjectRef, actors: bool) -> None``
+    Replace ``old`` with ``new`` as the subject of every live and archived wallet and every modifier, and as member
+    and as group of every membership; a membership that would then exist twice is deleted, the one ``new`` already
+    had is kept. With ``actors``, replace ``old`` with ``new`` as the actor of every live and archived transaction.
+    The engine calls it inside a unit of work, after ``lock_memberships``, a cycle check and ``lock_wallets`` of the
+    ids ``subject_wallet_ids`` returned; ``old`` and ``new`` differ and their merged memberships form no cycle.
 """
 
 from __future__ import annotations
@@ -201,7 +214,7 @@ class Store(Protocol):
         ...
 
     async def attach_object(self, *, transaction_ids: Sequence[object], obj: ObjectRef) -> None:
-        """Set ``obj`` on the given transactions."""
+        """Set ``obj`` on the given transactions, locking them in ascending id first."""
         ...
 
     # -- fulfilment records -------------------------------------------------------------------

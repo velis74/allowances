@@ -266,6 +266,14 @@ async def remove_member(member, group, *, store: Store | None = None) -> bool:
     return await engine.remove_member(get_store(store), subject_ref(member), subject_ref(group))
 
 
+async def reassign_subject(old, new, *, actors: bool = True, store: Store | None = None) -> None:
+    """
+    Move every wallet, modifier and membership of ``old`` (a model instance) to ``new``, and with ``actors`` every
+    ledger entry made on behalf of ``old``; see :func:`allowances.engine.reassign_subject`.
+    """
+    await engine.reassign_subject(get_store(store), subject_ref(old), subject_ref(new), actors=actors)
+
+
 async def groups_of(obj, *, store: Store | None = None) -> list:
     """
     The groups ``obj`` belongs to, directly or through other groups, nearest first, as model

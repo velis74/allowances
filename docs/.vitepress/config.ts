@@ -41,6 +41,7 @@ export default defineConfig({
             { text: 'Credits and budgets', link: '/guide/credits-and-budgets' },
             { text: 'Rights and permissions', link: '/guide/permissions' },
             { text: 'Permissions quick start', link: '/guide/permissions-quick-start' },
+            { text: 'Merging duplicate subjects', link: '/guide/merging-subjects' },
             { text: 'Synchronous API', link: '/guide/synchronous' },
           ],
         },

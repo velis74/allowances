@@ -156,6 +156,14 @@ class AdormStore:
         profile = await profiles.resolve(self.session().using)
         return construct in profile.get_driver().capabilities_for(profile).constructs
 
+    async def _lock_in_id_order(self, rows) -> None:
+        """
+        Lock the selected rows with ``FOR NO KEY UPDATE`` in ascending id where the profile supports it. An
+        ``UPDATE`` alone locks its rows in scan order, and two of them over the same rows in different orders deadlock.
+        """
+        if await self._has(_NO_KEY_LOCK):
+            [pk async for pk in rows.select_for_update(no_key=True).order_by("id").values_list("id", flat=True)]
+
     async def _record_id(self, guid: uuid.UUID | None) -> int | None:
         if guid is None:
             return None
@@ -431,7 +439,10 @@ class AdormStore:
     async def attach_object(self, *, transaction_ids: Sequence[object], obj: ObjectRef) -> None:
         ids = list(transaction_ids)
         if ids:
-            await self._m(Transaction).filter(id__in=ids).update(object_type=obj.type, object_id=obj.id)
+            rows = self._m(Transaction).filter(id__in=ids)
+            async with self.session().atomic():  # row locks need a transaction
+                await self._lock_in_id_order(rows)
+                await rows.update(object_type=obj.type, object_id=obj.id)
 
     # -- fulfilment records -------------------------------------------------------------------
 
@@ -515,6 +526,55 @@ class AdormStore:
         return [
             (SubjectRef(row.member_type, row.member_id), SubjectRef(row.group_type, row.group_id)) async for row in rows
         ]
+
+    # -- merging subjects ------------------------------------------------------------------------
+
+    async def subject_wallet_ids(self, *, subject: SubjectRef, actors: bool) -> list[object]:
+        held = self._m(Wallet).filter(subject_type=subject.type, subject_id=subject.id).values_list("id", flat=True)
+        ids = {pk async for pk in held}
+        if actors:
+            acted = (
+                self._m(Transaction)
+                .filter(actor_type=subject.type, actor_id=subject.id)
+                .values_list("wallet_id", flat=True)
+                .distinct()
+            )
+            ids |= {pk async for pk in acted}
+        return sorted(ids)
+
+    async def reassign_subject(self, *, old: SubjectRef, new: SubjectRef, actors: bool) -> None:
+        for model in (Wallet, WalletArchive, LicenseModifier):
+            await (
+                self._m(model)
+                .filter(subject_type=old.type, subject_id=old.id)
+                .update(subject_type=new.type, subject_id=new.id)
+            )
+
+        involving_new = Q(member_type=new.type, member_id=new.id) | Q(group_type=new.type, group_id=new.id)
+        taken = {
+            pair
+            async for pair in self._m(Membership)
+            .filter(involving_new)
+            .values_list("member_type", "member_id", "group_type", "group_id")
+        }
+        involving_old = Q(member_type=old.type, member_id=old.id) | Q(group_type=old.type, group_id=old.id)
+        old_key, new_key = (old.type, old.id), (new.type, new.id)
+        rows = [row async for row in self._m(Membership).filter(involving_old).order_by("created_at", "id")]
+        for row in rows:
+            member, group = (row.member_type, row.member_id), (row.group_type, row.group_id)
+            pair = (*(new_key if member == old_key else member), *(new_key if group == old_key else group))
+            same = self._m(Membership).filter(id=row.id)
+            if pair in taken:
+                await same.delete()
+                continue
+            taken.add(pair)
+            await same.update(member_type=pair[0], member_id=pair[1], group_type=pair[2], group_id=pair[3])
+
+        if actors:
+            for model in (Transaction, TransactionArchive):
+                rows = self._m(model).filter(actor_type=old.type, actor_id=old.id)
+                await self._lock_in_id_order(rows)
+                await rows.update(actor_type=new.type, actor_id=new.id)
 
     # -- Django shortcuts ----------------------------------------------------------------------
 

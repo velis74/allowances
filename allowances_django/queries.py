@@ -80,6 +80,15 @@ def _locked(qs):
     return qs.select_for_update() if connections[qs.db].features.has_select_for_update else qs
 
 
+def _lock_in_id_order(rows) -> None:
+    """
+    Lock the selected rows with ``FOR NO KEY UPDATE`` in ascending id where the backend supports it. An ``UPDATE``
+    alone locks its rows in scan order, and two of them over the same rows in different orders deadlock.
+    """
+    if connections[rows.db].features.has_select_for_no_key_update:
+        list(rows.select_for_update(no_key=True).order_by("id").values_list("pk", flat=True))
+
+
 def to_wallet(row: Wallet) -> CoreWallet:
     """Row to value object."""
     return CoreWallet(
@@ -384,7 +393,10 @@ class DjangoQueries:
         return [to_transaction(row) for row in qs]
 
     def attach_object(self, *, transaction_ids: Sequence[object], obj: ObjectRef) -> None:
-        self._qs(Transaction).filter(pk__in=list(transaction_ids)).update(object_type=obj.type, object_id=obj.id)
+        rows = self._qs(Transaction).filter(pk__in=list(transaction_ids))
+        with db_transaction.atomic(using=rows.db, savepoint=False):  # row locks need a transaction
+            _lock_in_id_order(rows)
+            rows.update(object_type=obj.type, object_id=obj.id)
 
     # -- fulfilment records -------------------------------------------------------------------
 
@@ -482,6 +494,45 @@ class DjangoQueries:
                 raise OperationalError(
                     f"AllowancesLock row {MEMBERSHIP_LOCK_NAME!r} exists but is not visible in this transaction; retry."
                 ) from None
+
+    # -- merging subjects ------------------------------------------------------------------------
+
+    def subject_wallet_ids(self, *, subject: SubjectRef, actors: bool) -> list[object]:
+        ids = set(
+            self._qs(Wallet).filter(subject_type=subject.type, subject_id=subject.id).values_list("pk", flat=True)
+        )
+        if actors:
+            acted = self._qs(Transaction).filter(actor_type=subject.type, actor_id=subject.id)
+            ids.update(acted.values_list("wallet_id", flat=True).distinct())
+        return sorted(ids)
+
+    def reassign_subject(self, *, old: SubjectRef, new: SubjectRef, actors: bool) -> None:
+        for model in (Wallet, WalletArchive, LicenseModifier):
+            self._qs(model).filter(subject_type=old.type, subject_id=old.id).update(
+                subject_type=new.type, subject_id=new.id
+            )
+
+        involving_new = Q(member_type=new.type, member_id=new.id) | Q(group_type=new.type, group_id=new.id)
+        taken = set(
+            self._qs(Membership).filter(involving_new).values_list("member_type", "member_id", "group_type", "group_id")
+        )
+        involving_old = Q(member_type=old.type, member_id=old.id) | Q(group_type=old.type, group_id=old.id)
+        old_key, new_key = (old.type, old.id), (new.type, new.id)
+        for row in self._qs(Membership).filter(involving_old).order_by("created_at", "id"):
+            member, group = (row.member_type, row.member_id), (row.group_type, row.group_id)
+            pair = (*(new_key if member == old_key else member), *(new_key if group == old_key else group))
+            rows = self._qs(Membership).filter(pk=row.pk)
+            if pair in taken:
+                rows.delete()
+                continue
+            taken.add(pair)
+            rows.update(member_type=pair[0], member_id=pair[1], group_type=pair[2], group_id=pair[3])
+
+        if actors:
+            for model in (Transaction, TransactionArchive):
+                rows = self._qs(model).filter(actor_type=old.type, actor_id=old.id)
+                _lock_in_id_order(rows)
+                rows.update(actor_type=new.type, actor_id=new.id)
 
     # -- Django shortcuts ----------------------------------------------------------------------
 

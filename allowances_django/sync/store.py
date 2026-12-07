@@ -63,6 +63,8 @@ class DjangoStore:
     create_transaction = _immediate(DjangoQueries.create_transaction)
     transactions_for_record = _immediate(DjangoQueries.transactions_for_record)
     transactions_for_object = _immediate(DjangoQueries.transactions_for_object)
+    subject_wallet_ids = _immediate(DjangoQueries.subject_wallet_ids)
+    reassign_subject = _immediate(DjangoQueries.reassign_subject)
     attach_object = _immediate(DjangoQueries.attach_object)
     get_or_create_record = _immediate(DjangoQueries.get_or_create_record)
     get_record = _immediate(DjangoQueries.get_record)
