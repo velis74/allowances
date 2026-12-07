@@ -14,7 +14,7 @@ import pytest
 
 from django.db import connection
 
-from allowances.types import ObjectRef, SubjectRef
+from allowances.types import ObjectRef, SubjectRef, WalletSpec, WalletType
 from allowances_django.models import Transaction, TransactionArchive, Wallet
 from tests.api import (
     add_member,
@@ -23,6 +23,7 @@ from tests.api import (
     close_wallet,
     credit,
     fulfill,
+    plan_switch,
     reassign_subject,
 )
 from tests.conftest import CREDITS, provider_with
@@ -220,3 +221,20 @@ async def test_a_wallet_committed_while_the_merge_waits_for_its_locks_is_moved(s
     await asyncio.wait_for(merged, 30)
     held = [row.subject_id async for row in Wallet.objects.filter(pk__in=[first.id, later.id]).order_by("id")]
     assert held == [NEW.id, NEW.id]
+
+
+async def test_a_plan_switch_naming_the_old_subject_after_the_merge_opens_wallets_for_it(store_factory):
+    store = store_factory()
+    await plan_switch(store, {"user": OLD}, [WalletSpec(WalletType.CONSUMABLE, "credits", Decimal("10"))])
+    merging, switching = store_factory(1), store_factory(2)
+
+    await _first_then_second(
+        merging,
+        lambda: reassign_subject(merging, OLD, NEW),
+        lambda: plan_switch(switching, {"user": OLD}, [WalletSpec(WalletType.CONSUMABLE, "credits", Decimal("20"))]),
+    )
+
+    held = [(w.subject_id, w.balance, w.valid_until) async for w in Wallet.objects.order_by("id")]
+    assert held == [(NEW.id, Decimal("10"), None), (OLD.id, Decimal("20"), None)]
+    await reassign_subject(store, OLD, NEW)
+    assert [w.subject_id async for w in Wallet.objects.order_by("id")] == [NEW.id, NEW.id]

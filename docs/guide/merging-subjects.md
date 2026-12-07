@@ -57,16 +57,21 @@ A merge whose memberships would form a cycle raises `MembershipCycleError` and c
 ## Concurrent operations
 
 `reassign_subject` runs in one unit of work. It takes the membership lock (`Store.lock_memberships()`), then locks
-every live wallet of `old` in one `Store.lock_wallets` call, in ascending id, the [lock order](/api/core#lock-order) of
-every other operation:
+every live wallet of `old`, and with `actors=True` every live wallet holding an entry whose actor is `old`, in one
+`Store.lock_wallets` call, in ascending id, the [lock order](/api/core#lock-order) of every other operation:
 
-- An operation that holds one of `old`'s wallets (`credit`, `fulfill`, `transfer`, `unfulfill`, `close_wallet`,
-  archival) completes first; the merge then moves the wallet with its result.
-- An operation that reaches one of those wallets while the merge holds it waits, then works on the moved wallet: a
-  credit to the wallet id lands in the wallet `new` now holds.
+- An operation that holds one of those wallets (`credit`, `fulfill`, `transfer`, `unfulfill`, `close_wallet`, archival)
+  completes first; the merge then moves the wallet with its result.
+- An operation that addresses wallets or records by id waits while the merge holds them, then acts on the moved
+  wallets: `credit`, `transfer`, `unfulfill` and `close_wallet` with an id of a moved wallet or a guid of a record
+  made under `old`, and a `fulfill` naming `old` that chose its wallets before the merge committed. A credit to the
+  wallet id lands in the wallet `new` now holds.
+- An operation that looks wallets up by subject and names `old` acts on `old` as it is when it reads it.
+  `plan_switch` and `cancel_scheduled_switch` lock the wallets they found, wait for the merge, read `old`'s wallets
+  again under the locks and find none: `plan_switch` closes nothing and opens the new plan's wallets for `old`, while
+  the moved plan wallets stay open with `new`; `cancel_scheduled_switch` cancels nothing. `open_wallet` naming `old`
+  opens a wallet for `old`. A repeated `reassign_subject` moves what they created to `new`.
 - `add_member` and `remove_member` wait for the merge and then see the moved memberships.
-- A `fulfill` naming `old` that chose its wallets before the merge committed and then waited for their locks draws from
-  them after they are moved.
 
 The merge moves the rows committed before it updates them: under READ COMMITTED, the isolation level of PostgreSQL and
 Django, the update reads the rows anew, so a wallet opened for `old` while the merge waits for its locks is moved too. A
