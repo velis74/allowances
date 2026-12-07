@@ -68,9 +68,11 @@ every other operation:
 - A `fulfill` naming `old` that chose its wallets before the merge committed and then waited for their locks draws from
   them after they are moved.
 
-A wallet opened for `old` by a unit of work that commits after the merge has read `old`'s wallets stays with `old`.
-Stop creating wallets for `old` first (for example, deactivate the duplicate account), or call `reassign_subject`
-again: a repeated merge moves what is left and changes nothing else.
+The merge moves the rows committed before it updates them: under READ COMMITTED, the isolation level of PostgreSQL and
+Django, the update reads the rows anew, so a wallet opened for `old` while the merge waits for its locks is moved too. A
+wallet opened for `old`, or a ledger entry written with the actor `old`, by a unit of work that commits after the
+merge's update stays with `old`. Stop creating wallets for `old` first (for example, deactivate the duplicate account),
+or call `reassign_subject` again: a repeated merge moves what is left and changes nothing else.
 
 ## Stores
 

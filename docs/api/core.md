@@ -276,7 +276,9 @@ raises.
 
 Runs in one unit of work: it takes the membership lock (`Store.lock_memberships()`), then locks the live wallets of
 `old` in one `Store.lock_wallets` call, then moves the rows. An operation that holds one of those wallets completes
-first and its effect is moved with the wallet; one that reaches them later waits, then works on the moved wallets.
+first and its effect is moved with the wallet; one that reaches them later waits, then works on the moved wallets. A
+wallet or ledger entry of `old` committed after the merge has updated the rows stays with `old`; see [Concurrent
+operations](/guide/merging-subjects#concurrent-operations).
 
 ### `effective_balance`
 

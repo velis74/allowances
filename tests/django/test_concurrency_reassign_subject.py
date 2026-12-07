@@ -205,3 +205,18 @@ async def test_archival_waits_for_a_merge_that_moves_actors_of_the_wallet(store_
         async for row in TransactionArchive.objects.filter(original_wallet_id__in=[archived.id, closed.id])
     ]
     assert actors == [(NEW.type, NEW.id), (NEW.type, NEW.id)]
+
+
+@postgresql_only
+async def test_a_wallet_committed_while_the_merge_waits_for_its_locks_is_moved(store_factory):
+    first = await _open(store_factory(), OLD)
+
+    with _row_held("allowances_wallet", first.id):
+        merged = asyncio.create_task(reassign_subject(store_factory(1), OLD, NEW))
+        await asyncio.sleep(BLOCKED_FOR)
+        later = await _open(store_factory(2), OLD)
+        assert not merged.done(), "the merge did not wait for the held wallet"
+
+    await asyncio.wait_for(merged, 30)
+    held = [row.subject_id async for row in Wallet.objects.filter(pk__in=[first.id, later.id]).order_by("id")]
+    assert held == [NEW.id, NEW.id]
