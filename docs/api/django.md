@@ -42,7 +42,7 @@ async def transfer(from_wallet, to_wallet, amount, *, guid=None, obj=None, actor
 async def adjust_wallet(wallet, allotment, *, at=None, store=None)
 async def close_wallet(wallet, *, at=None, store=None)
 async def consumed(wallet, since, until, *, store=None)
-async def archive_expired_wallets(at=None, *, store=None)
+async def archive_expired_wallets(at=None, *, refund_window=None, store=None)
 async def find_unattached_fulfillment_records(older_than=None, *, store=None)
 async def transactions_for_object(obj, *, store=None) -> list[Transaction]
 async def transactions_for_wallet(wallet, *, since=None, until=None, store=None) -> list[Transaction]
@@ -296,9 +296,10 @@ memberships with `add_member` and `remove_member`, which reject cycles.
 
 ### `WalletArchive` / `TransactionArchive`
 
-Spent-out and expired wallets and their transactions. Archival deletes the live wallet, so there is no foreign key to
+Drained and expired wallets and their transactions. Archival deletes the live wallet, so there is no foreign key to
 it; `original_wallet_id` is a plain reference. `TransactionArchive.storno_of` points at archived copies, rebuilt during
-archival. `TransactionArchive` keeps `actor_type`, `actor_id` and `metadata`.
+archival. `TransactionArchive` keeps `actor_type`, `actor_id` and `metadata`. `unfulfill` moves a wallet back to the
+live tables, under `original_wallet_id` and `original_transaction_id`, to reverse one of its entries.
 
 ### `AllowancesLock`
 
@@ -333,6 +334,14 @@ The default stores: `ALLOWANCES_STORE` of `allowances_django.shortcuts`, `allowa
 asynchronous checks of `AllowancesBackend`; `ALLOWANCES_SYNC_STORE` of `allowances_django.sync.shortcuts`,
 `allowances_django.sync.permissions` and the synchronous checks. Each is a dotted path to a callable or a callable,
 called with no arguments for every call without `store=`. The values above are the defaults.
+
+```python
+ALLOWANCES_REFUND_WINDOW = timedelta(days=30)
+```
+
+How long `archive_expired_wallets` keeps a drained wallet live after its last ledger entry, when the call passes no
+`refund_window`; absent, `allowances.DEFAULT_REFUND_WINDOW` (30 days). See [Drained
+wallets](/guide/plans-and-archival#drained-wallets).
 
 ```python
 ALLOWANCES_ADMIN_READ_ONLY = False

@@ -69,12 +69,31 @@ and serves every engine function except [`transactions_for_object`](/api/core#tr
 `transactions_for_record`.
 
 ```python
-    async def has_unreversed_archived_entries(self, *, record_guid) -> bool: ...
+    async def archived_transactions_for_record(self, *, record_guid) -> list[Transaction]: ...
+    async def restore_wallet(self, *, wallet_id) -> Wallet | None: ...
 ```
 
-Whether an archived transaction of the record `record_guid` is neither a storno nor reversed by an archived storno
-(a storno is archived with the wallet of the entry it reverses). [`is_reversed`](/api/core#is-reversed) needs it and
-raises `UnsupportedOperationError` without it.
+`archived_transactions_for_record` returns every archived transaction of the record `record_guid`, stornos included,
+ordered by `(created_at, id)`, with the `id`, `wallet_id` and `storno_of_id` they had in live storage and
+`reversed_by_id` from the archived stornos (a storno is archived with the wallet of the entry it reverses).
+[`is_reversed`](/api/core#is-reversed) needs it and raises `UnsupportedOperationError` without it;
+[`unfulfill`](/api/core#unfulfill) without it reverses only live entries.
+
+`restore_wallet` moves the archived wallet `wallet_id` and its transactions back to live storage under the ids they had
+there (the storno links included), deletes the archived rows and returns the live wallet with `scheduled` empty;
+`None` when no archived wallet has that id. Concurrent calls for one wallet are serialised (the archived wallet row is
+locked): the later call waits and returns `None`. `unfulfill` calls it inside its unit of work, after `lock_wallets`,
+in ascending wallet id, and archives the wallet again when its validity has ended. Without it, `unfulfill` raises
+`UnsupportedOperationError` when an entry to reverse is on an archived wallet.
+
+```python
+    async def find_drained_wallets(self, *, idle_since) -> list[Wallet]: ...
+```
+
+Live wallets with `balance <= 0` and without `reset_config`, `overdraft_limit`, `allotment` and `scheduled` that hold
+at least one transaction, the newest of which is dated at or before `idle_since`; ordered by `(created_at, id)`.
+[`archive_expired_wallets`](/api/core#archive-expired-wallets) archives them (it calls it before and after locking
+them); without it, it archives only expired wallets.
 
 ```python
     async def transactions_for_subject(self, *, subject, kinds, since, until) -> list[Transaction]: ...
@@ -194,8 +213,9 @@ refund twice. PostgreSQL and SQLite enforce it with a partial unique index; the 
 `(wallet_id, created_at)` or the equivalent.
 
 **`archive_wallet` deletes the live rows.** It copies the wallet and its transactions to the store's archive, then
-removes them. The archive format is up to the store; the core names no archive type. When reversing entries reference
-the entries they reverse, the reversing rows are deleted first.
+removes them. The archive format is up to the store; the core names no archive type. It keeps the ids of the wallet
+and its transactions, which `archived_transactions_for_record` and `restore_wallet` return. When reversing entries
+reference the entries they reverse, the reversing rows are deleted first.
 
 **`create_transaction` takes an explicit `at`.** Store it as `created_at` instead of the current time; sliding
 windows and backfills depend on it. It also takes `actor`, a `SubjectRef` or `None`; store it and return it on every

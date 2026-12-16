@@ -50,8 +50,8 @@ make it negative, also below `-overdraft_limit`. The settlement merges existing 
 `overdraft_limit`; a later `fulfill` takes nothing from that wallet in the [overdraft
 pass](/guide/overdraft#below-the-limit) until its balance is above `-overdraft_limit` again. A target that is negative
 after the settlement has `first_overdraft_at` the earlier of its own and the settled wallet's, or now when neither has
-one. The emptied wallet ends now (`valid_until`) and is archived, and its archive is held by `new`. Grant wallets are
-settled like consumable ones.
+one. The emptied wallet keeps its validity and is archived, and its archive is held by `new`. Grant wallets are settled
+like consumable ones.
 
 - Several wallets of `old` of one kind are all settled into the same wallet of `new`.
 - When `new` holds several wallets of that kind, the oldest one (by `(created_at, id)`) receives them; the others stay
@@ -61,13 +61,11 @@ settled like consumable ones.
   wallets, and wallets without a wallet of the same kind at `new`. Two such wallets of `old` are not merged with each
   other.
 
-The settled wallets are archived, so an operation recorded on them before the merge behaves as on any archived wallet:
-`unfulfill` of an earlier fulfilment skips its entries and returns nothing, `unfulfill` of an earlier transfer out of it
-raises `WalletNotFoundError`, and `credit` or `transfer` with its id raises `WalletNotFoundError`. `is_reversed` of an
-earlier fulfilment that was not reversed before the merge stays `False`, and of one reversed before it stays `True`
-(see [Reading the ledger](/guide/reversals#reading-the-ledger)). Settle or reverse pending fulfilments before a
-consolidating merge. The default, `consolidate=False`, keeps every wallet and writes no
-ledger entry.
+The settled wallets are archived, so an operation recorded on them before the merge behaves as on any [archived
+wallet](/guide/reversals#reversing-entries-of-archived-wallets): `unfulfill` of an earlier fulfilment or transfer
+restores the wallet, held by `new`, and writes its stornos there, so `new` then holds a second wallet of that kind with
+the refunded amount. `credit` or `transfer` with its id raises `WalletNotFoundError`. The default,
+`consolidate=False`, keeps every wallet and writes no ledger entry.
 
 ## Operations made under the old subject
 

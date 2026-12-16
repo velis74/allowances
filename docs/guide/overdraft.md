@@ -69,9 +69,10 @@ stale = Wallet.objects.filter(
 ## Interaction with archival
 
 A wallet without an `overdraft_limit` that is drained to zero or below is
-[archived immediately](/guide/plans-and-archival#drained-wallets), unless it is windowed or has an `allotment`.
+[archived](/guide/plans-and-archival#drained-wallets) by `archive_expired_wallets` once the refund window after its
+last entry has passed, unless it is windowed or has an `allotment`.
 
-A wallet with an `overdraft_limit` (including `0`) is never archived when drained, whatever its balance. In tests,
+A wallet with an `overdraft_limit` (including `0`) is never archived as drained, whatever its balance;
 `overdraft_limit=Decimal("0")` keeps an emptied wallet in live storage without allowing a negative balance.
 
 ## What overdraft does not do

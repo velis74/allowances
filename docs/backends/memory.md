@@ -64,7 +64,7 @@ further, and `lock_memberships` and `lock_subject` do nothing: `unit_of_work` al
 Memberships are rolled back with everything else.
 
 **Archiving moves rows.** Archived wallets and transactions move to `store.archived_wallets` and
-`store.archived_transactions`.
+`store.archived_transactions`; `restore_wallet` moves them back.
 
 ## Seeding modifiers
 

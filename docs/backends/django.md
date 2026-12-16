@@ -124,7 +124,7 @@ Eight, all prefixed `allowances_` (the app label is `allowances`, not `allowance
 | `allowances_fulfillmentrecord` | One row per business operation |
 | `allowances_licensemodifier` | Cost modifiers |
 | `allowances_membership` | Direct memberships of subjects in groups |
-| `allowances_walletarchive` | Spent-out and expired wallets |
+| `allowances_walletarchive` | Drained and expired wallets |
 | `allowances_transactionarchive` | Their entries |
 | `allowances_allowanceslock` | Named rows locked to serialise membership changes |
 
@@ -173,6 +173,11 @@ against one walking team then user, a transfer A→B against B→A) wait for eac
 locking only the transaction rows would let two concurrent reversals read the same not-yet-stornoed set, and locking
 them before the wallets would invert the order a wallet's archival takes when it deletes them. The unique constraint
 on `storno_of` additionally rejects a second storno of the same transaction.
+
+`unfulfill` restores an archived wallet after its `lock_wallets` call: `restore_wallet` locks the `WalletArchive` row
+(`SELECT ... FOR UPDATE`), inserts the wallet and its transactions into the live tables under their original ids and
+deletes the archive rows. A concurrent restore of the same wallet waits for that row lock and then finds no archive
+row; the engine then locks the wallet in the live table.
 
 `lock_memberships` locks the `AllowancesLock` row `"membership"` with `SELECT ... FOR UPDATE`, held until the
 transaction ends, so two concurrent `add_member` calls cannot each pass the cycle check and together form a cycle.

@@ -50,8 +50,8 @@ expire (for example a year after purchase); omit it for credits that do not expi
 subject's wallets are drawn soonest `valid_until` first and wallets without `valid_until` last, so a pack that expires
 is spent before a permanent one; plan credits with a `valid_until` are ordered with the packs by that date. In a step
 that covers several subjects (for example the user and its groups), the subjects are walked in order and the expiry
-order applies within each one. A spent pack is archived like any drained wallet; an expired one by
-`archive_expired_wallets`.
+order applies within each one. `archive_expired_wallets` archives an expired pack, and a spent one like any [drained
+wallet](/guide/plans-and-archival#drained-wallets), once the refund window after its last entry has passed.
 
 Opening the wallet empty and crediting it writes the funding to the ledger as a `grant` entry attached to the payment,
 so the origin of each pack's credits can be queried. `metadata=` adds the application's own data to that entry, e.g.
@@ -69,9 +69,9 @@ pack regardless of expiry — needed when the plan credits are a [windowed](/gui
 ```
 
 **Refunds.** Pass a `guid` to `credit` and the purchase can be reversed with `unfulfill(guid)`. The storno takes the
-full amount back out of the pack, so a pack that has been partly spent ends below zero, and a pack spent out has been
-archived and its storno is skipped; to refund only the unspent part, read `effective_balance` of the pack. The refund
-policy is up to the host application.
+full amount back out of the pack, so a pack that has been partly or fully spent ends below zero (an archived pack is
+[restored](/guide/reversals#reversing-entries-of-archived-wallets) for it); to refund only the unspent part, read
+`effective_balance` of the pack. The refund policy is up to the host application.
 
 **Plan credits combined with packs.** Give the plan's credits `on_switch=SwitchPolicy.TOP_UP` and an upgrade adds the
 difference to them; the packs are not changed. See [switch policies](/guide/plans-and-archival#switch-policies).

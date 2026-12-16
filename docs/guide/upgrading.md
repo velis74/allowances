@@ -11,6 +11,17 @@ python manage.py migrate allowances
 `0005_transaction_metadata` adds the nullable JSON column `metadata` to `Transaction` and `TransactionArchive` (`NULL`
 on existing rows).
 
+### 0.5.3: drained wallets stay live for a refund window
+
+A wallet drained to zero is no longer archived by the draw: `archive_expired_wallets` archives it once its last ledger
+entry is `refund_window` old (default 30 days; Django: `settings.ALLOWANCES_REFUND_WINDOW`). Until then
+`effective_allowances` lists it with balance `0`, `acquire_wallet` returns it, and `credit` and `transfer` accept it.
+`unfulfill` restores an archived wallet to write a storno, instead of skipping the entry or raising for a transfer.
+`overdraft_limit=Decimal("0")` set only to keep a wallet from being archived when drained is no longer needed.
+
+Custom backends: `has_unreversed_archived_entries` is replaced by the optional `archived_transactions_for_record`,
+`restore_wallet` and `find_drained_wallets`; see [Writing a backend](/backends/writing-a-backend).
+
 ### Custom backends: `create_transaction` takes `metadata`
 
 The engine passes `metadata` (a `dict` or `None`) to every `create_transaction` call; a store without the parameter
