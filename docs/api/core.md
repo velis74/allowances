@@ -125,7 +125,9 @@ async def acquire_wallet(store, subject: SubjectRef, spec: WalletSpec, *, source
 The wallet of `subject` for one purpose, opened on first use: the oldest live wallet of `subject` valid now (by
 `(created_at, id)`) with the `wallet_type` and `currency` of `spec` and with `source`. When there is none, a wallet is
 opened from `spec`, valid from now, as by `open_wallet`. The other fields of `spec` (balance, `overdraft_limit`,
-`reset_config`, `valid_until`) apply only to an opened wallet. The returned wallet is not locked.
+`reset_config`, `valid_until`) apply only to an opened wallet. The returned wallet is not locked. Raises `ValueError`
+when `spec.valid_until` is now or earlier: a wallet opened from it would never be valid, and every call would open
+another one.
 
 Runs in a unit of work, also inside the caller's. It first locks `subject` with the store's optional `lock_subject`, so
 concurrent calls for one subject run one after another and return the same wallet; a store without `lock_subject`

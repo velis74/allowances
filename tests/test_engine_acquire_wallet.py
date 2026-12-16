@@ -1,6 +1,9 @@
 """``acquire_wallet``: a subject's wallet of one kind and source, opened on first use."""
 
+from datetime import timedelta
 from decimal import Decimal
+
+import pytest
 
 from allowances.backends import MemoryStore
 from allowances.types import WalletSpec, WalletType
@@ -41,6 +44,15 @@ async def test_the_oldest_wallet_of_the_kind_and_source_valid_now_is_returned(st
     await open_wallet(store, alice, balance="7", source="credits")
 
     assert (await acquire_wallet(store, alice, SPEC, source="credits")).id == oldest.id
+
+
+async def test_a_spec_that_has_expired_raises_and_opens_nothing(store, alice):
+    expired = WalletSpec(WalletType.CONSUMABLE, "credits", Decimal("0"), valid_until=utcnow() - timedelta(days=1))
+
+    with pytest.raises(ValueError):
+        await acquire_wallet(store, alice, expired, source="credits")
+
+    assert await wallets_for_subject(raw(store), alice) == []
 
 
 async def test_a_wallet_acquired_in_a_unit_of_work_is_funded_in_it(store, alice, bob):

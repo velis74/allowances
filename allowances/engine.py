@@ -884,7 +884,12 @@ async def acquire_wallet(store: Store, subject: SubjectRef, spec: WalletSpec, *,
 
     Concurrent calls for one subject are serialised by the store's ``lock_subject`` (without it, by the membership
     lock), so they return the same wallet. The returned wallet is not locked.
+
+    Raises :class:`ValueError` when ``spec.valid_until`` is now or earlier: a wallet opened from it would never be
+    valid, and every call would open another one.
     """
+    if spec.valid_until is not None and spec.valid_until <= utcnow():
+        raise ValueError(f"WalletSpec.valid_until {spec.valid_until.isoformat()} is not in the future")
     async with store.unit_of_work():
         await _lock_subjects(store, [subject])
         # Read after the lock: a wallet a call before this one opened is valid from that call's time.
