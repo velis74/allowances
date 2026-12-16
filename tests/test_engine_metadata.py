@@ -284,9 +284,11 @@ async def test_an_empty_dict_is_recorded_as_given(store, alice, provider):
 
 
 async def test_a_drained_wallet_keeps_the_metadata_in_the_archive(store, alice, provider):
+    now = utcnow()
     wallet = await open_wallet(store, alice, balance="5")
 
-    await fulfill(store, "send_email", 5, {"device": alice}, provider, metadata=NESTED)
+    await fulfill(store, "send_email", 5, {"device": alice}, provider, metadata=NESTED, at=now)
+    assert await archive_expired_wallets(store, at=now, refund_window=timedelta(0)) == 1
 
     assert await archived_wallet_ids(store) == [wallet.id]
     assert await _archived(store, wallet.id) == [(TransactionKind.CONSUMPTION, Decimal("-5"), NESTED)]

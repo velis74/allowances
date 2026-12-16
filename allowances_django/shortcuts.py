@@ -18,14 +18,16 @@ from __future__ import annotations
 
 import uuid
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Sequence
+
+from django.conf import settings
 
 from allowances import engine
 from allowances.definitions import DefinitionProvider
 from allowances.store import Store
 from allowances.types import Allowance, FulfillmentResult, Transaction, TransactionKind, Wallet, WalletSpec, WalletType
-from allowances_django.config import default_store
+from allowances_django.config import default_store, REFUND_WINDOW_SETTING
 from allowances_django.permissions import PermissionProvider
 from allowances_django.providers import SettingsProvider
 from allowances_django.subjects import object_ref, subject_ref, subject_refs
@@ -268,9 +270,17 @@ async def cancel_scheduled_switch(subjects: dict, *, store: Store | None = None)
     return await engine.cancel_scheduled_switch(get_store(store), subject_refs(subjects))
 
 
-async def archive_expired_wallets(at: datetime | None = None, *, store: Store | None = None) -> int:
-    """Archive wallets whose ``valid_until`` is at or before ``at``. Returns how many were archived."""
-    return await engine.archive_expired_wallets(get_store(store), at)
+async def archive_expired_wallets(
+    at: datetime | None = None, *, refund_window: timedelta | None = None, store: Store | None = None
+) -> int:
+    """
+    Archive wallets whose ``valid_until`` is at or before ``at``, and drained wallets idle for ``refund_window``
+    (default ``settings.ALLOWANCES_REFUND_WINDOW``, else :data:`allowances.engine.DEFAULT_REFUND_WINDOW`); see
+    :func:`allowances.engine.archive_expired_wallets`. Returns how many were archived.
+    """
+    if refund_window is None:
+        refund_window = getattr(settings, REFUND_WINDOW_SETTING, engine.DEFAULT_REFUND_WINDOW)
+    return await engine.archive_expired_wallets(get_store(store), at, refund_window=refund_window)
 
 
 async def find_unattached_fulfillment_records(older_than: datetime | None = None, *, store: Store | None = None):

@@ -316,15 +316,18 @@ async def test_consolidation_moves_wallets_without_a_wallet_of_the_same_kind_unc
     assert await transaction_count(raw(store)) == entries
 
 
-async def test_a_fulfilment_drawn_from_a_consolidated_wallet_is_not_refunded(store):
+async def test_a_fulfilment_drawn_from_a_consolidated_wallet_is_refunded_into_that_wallet_restored(store):
     target = await open_wallet(store, NEW, balance="2", **_credits())
-    await open_wallet(store, OLD, balance="10", **_credits())
+    source = await open_wallet(store, OLD, balance="10", **_credits())
     result = await fulfill(store, "send_email", 3, {"user": OLD}, _provider())
 
     await reassign_subject(store, OLD, NEW, consolidate=True)
     await unfulfill(store, result.guid)
 
-    assert {w.id: w.balance for w in await wallets_for_subject(raw(store), NEW)} == {target.id: Decimal("9")}
+    assert {w.id: w.balance for w in await wallets_for_subject(raw(store), NEW)} == {
+        target.id: Decimal("9"),
+        source.id: Decimal("3"),
+    }
 
 
 async def test_a_consolidated_debt_beyond_the_overdraft_limit_is_kept_and_refuses_further_overdraft(store):

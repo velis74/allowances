@@ -432,7 +432,7 @@ async def test_within_a_step_the_soonest_expiring_wallet_is_drawn_first(store, a
 
     await fulfill(store, "send_email", 15, {"device": alice}, provider)
 
-    assert await store.get_wallet(soon.id) is None  # drained and archived
+    assert (await store.get_wallet(soon.id)).balance == Decimal("0")
     assert (await store.get_wallet(late.id)).balance == Decimal("5")
     assert (await store.get_wallet(forever.id)).balance == Decimal("10")
 

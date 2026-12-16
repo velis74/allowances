@@ -7,6 +7,7 @@ keeps its data in the database (``store_factory``).
 import asyncio
 import threading
 
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
@@ -18,8 +19,15 @@ import allowances.sync
 
 from allowances.errors import InsufficientBalanceError, MembershipCycleError
 from allowances.types import SubjectRef, TransactionKind
-from allowances_django.models import AllowancesLock, Membership, Transaction, TransactionArchive, Wallet
-from tests.api import add_member, credit, fulfill, transfer, unfulfill
+from allowances_django.models import (
+    AllowancesLock,
+    Membership,
+    Transaction,
+    TransactionArchive,
+    Wallet,
+    WalletArchive,
+)
+from tests.api import add_member, archive_expired_wallets, credit, fulfill, transfer, unfulfill
 from tests.conftest import CREDITS, provider_with
 from tests.django.test_concurrency import run_concurrently, WORKERS
 
@@ -155,7 +163,7 @@ async def test_unfulfill_and_fulfill_over_the_same_wallets_do_not_deadlock(store
     assert await balance(user_wallet) + await balance(team_wallet) == Decimal("1000") + reversers * ROUNDS - granted
 
 
-async def test_unfulfill_alongside_a_fulfill_that_archives_its_wallet_does_not_deadlock(store_factory):
+async def test_unfulfill_alongside_draining_and_archival_restores_the_wallet_and_refunds_each_entry_once(store_factory):
     provider = provider_with(
         features={
             "use": {
@@ -178,6 +186,7 @@ async def test_unfulfill_alongside_a_fulfill_that_archives_its_wallet_does_not_d
         async def work(index, user=user, guids=guids):
             if index % 2:
                 result = await fulfill(stores[index], "use", 1000, {"user": user}, provider, allow_partial=True)
+                await archive_expired_wallets(stores[index], refund_window=timedelta(0))
                 return result.granted
             for guid in guids[index // 2 :: 4]:
                 await unfulfill(stores[index], guid)
@@ -191,9 +200,13 @@ async def test_unfulfill_alongside_a_fulfill_that_archives_its_wallet_does_not_d
         stornos += await TransactionArchive.objects.filter(
             original_wallet_id=wallet.id, kind=TransactionKind.STORNO
         ).acount()
+        assert stornos == 16
         live = await Wallet.objects.filter(pk=wallet.id).afirst()
-        left = live.balance if live is not None else Decimal("0")
-        assert Decimal("40") - 16 + stornos == sum(outcomes, Decimal("0")) + left
+        if live is not None:
+            left = live.balance
+        else:
+            left = (await WalletArchive.objects.aget(original_wallet_id=wallet.id)).final_balance
+        assert Decimal("40") == sum(outcomes, Decimal("0")) + left
 
 
 async def _opposite_memberships_store_no_cycle(store_factory, *, empty_lock_table):

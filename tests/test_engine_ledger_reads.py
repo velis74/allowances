@@ -27,6 +27,7 @@ from tests.api import (
     unfulfill,
 )
 from tests.conftest import open_wallet
+from tests.helpers import StoreWithout
 
 TEAM = SubjectRef("auth.group", 7)
 
@@ -149,9 +150,11 @@ async def test_a_record_is_reversed_once_every_entry_has_its_storno(store, alice
     assert await is_reversed(store, guid) is False
 
 
-async def test_an_unreversed_entry_of_an_archived_wallet_keeps_its_record_unreversed(store, alice, bob, provider):
+async def test_entries_of_archived_wallets_count_until_they_are_reversed(store, alice, bob, provider):
+    now = utcnow()
     await open_wallet(store, alice, balance="3")
-    drained = await fulfill(store, "send_email", 3, {"device": alice}, provider)
+    drained = await fulfill(store, "send_email", 3, {"device": alice}, provider, at=now)
+    assert await archive_expired_wallets(store, at=now, refund_window=timedelta(0)) == 1
     await open_wallet(store, bob, balance="10", source="credits")
     await open_wallet(store, alice, balance="10", source="credits")
     consolidated = await fulfill(store, "send_email", 4, {"device": alice}, provider)
@@ -160,6 +163,12 @@ async def test_an_unreversed_entry_of_an_archived_wallet_keeps_its_record_unreve
     assert await transactions_for_subject(store, alice) == []
     assert await is_reversed(store, drained.guid) is False
     assert await is_reversed(store, consolidated.guid) is False
+
+    await unfulfill(store, drained.guid)
+    await unfulfill(store, consolidated.guid)
+
+    assert await is_reversed(store, drained.guid) is True
+    assert await is_reversed(store, consolidated.guid) is True
 
 
 async def test_a_reversal_counts_after_its_wallet_is_archived(store, alice, provider):
@@ -195,19 +204,6 @@ async def test_a_locked_check_lets_the_caller_reverse_in_the_same_unit_of_work(s
     assert (await store.get_wallet(wallet.id)).balance == Decimal("10")
 
 
-class _StoreWithout:
-    """A store that implements every method of the port but the optional ones named in ``missing``."""
-
-    def __init__(self, store, *missing):
-        self._store = store
-        self._missing = missing
-
-    def __getattr__(self, name):
-        if name in self._missing:
-            raise AttributeError(name)
-        return getattr(self._store, name)
-
-
 async def test_a_store_without_a_subject_read_gives_the_same_entries_wallet_by_wallet(alice, bob):
     store = MemoryStore()
     now = utcnow()
@@ -220,7 +216,7 @@ async def test_a_store_without_a_subject_read_gives_the_same_entries_wallet_by_w
     third = await open_wallet(store, alice, balance="0")
     await transfer(store, first.id, third.id, "1", at=now + timedelta(hours=3))
 
-    custom = _StoreWithout(store, "transactions_for_subject")
+    custom = StoreWithout(store, "transactions_for_subject")
     for kwargs in ({}, {"kinds": ["transfer"]}, {"since": now + timedelta(hours=2)}):
         assert await allowances.transactions_for_subject(custom, alice, **kwargs) == (
             await allowances.transactions_for_subject(store, alice, **kwargs)
@@ -228,13 +224,13 @@ async def test_a_store_without_a_subject_read_gives_the_same_entries_wallet_by_w
 
 
 async def test_a_store_without_subject_reads_raises_unsupported_operation(alice):
-    store = _StoreWithout(MemoryStore(), "transactions_for_subject", "subject_wallet_ids")
+    store = StoreWithout(MemoryStore(), "transactions_for_subject", "subject_wallet_ids")
     with pytest.raises(UnsupportedOperationError):
         await allowances.transactions_for_subject(store, alice)
 
 
 def test_a_store_without_subject_reads_raises_unsupported_operation_through_the_sync_api(alice):
-    store = _StoreWithout(MemoryStore(), "transactions_for_subject", "subject_wallet_ids")
+    store = StoreWithout(MemoryStore(), "transactions_for_subject", "subject_wallet_ids")
     with pytest.raises(UnsupportedOperationError):
         allowances.sync.transactions_for_subject(store, alice)
 
@@ -245,4 +241,4 @@ async def test_is_reversed_on_a_store_without_archived_reads_raises_unsupported_
     spent = await fulfill(store, "send_email", 3, {"device": alice}, provider)
 
     with pytest.raises(UnsupportedOperationError):
-        await allowances.is_reversed(_StoreWithout(store, "has_unreversed_archived_entries"), spent.guid)
+        await allowances.is_reversed(StoreWithout(store, "archived_transactions_for_record"), spent.guid)

@@ -22,7 +22,9 @@ lock states this limitation in its documentation.
 wallet afterwards. ``lock_wallets`` takes the locks in ascending wallet id, so two operations never
 wait for each other in a cycle. Wallet ids of one store must therefore be mutually comparable.
 A subject (``lock_subject``, ascending ``str(subject)``) is locked before the membership lock (``lock_memberships``),
-both before a fulfilment record, and a fulfilment record before its wallets.
+both before a fulfilment record, and a fulfilment record before its wallets. ``unfulfill`` restores archived wallets
+(``restore_wallet``, ascending id) after its ``lock_wallets`` call; a restored wallet is new in live storage, so no
+other operation holds its lock.
 ``attach_object`` and ``reassign_subject`` lock the transactions they change in ascending id before changing them.
 
 **Execution.** Every method except ``unit_of_work`` is a coroutine function; ``unit_of_work`` returns an
@@ -47,9 +49,21 @@ nothing: ``acquire_wallet`` takes ``lock_memberships`` instead.
     Every live transaction whose ``obj`` equals ``obj``, ordered by ``(created_at, id)``. Used by
     :func:`allowances.engine.transactions_for_object`.
 
-``async def has_unreversed_archived_entries(self, *, record_guid: uuid.UUID) -> bool``
-    Whether an archived transaction of the record ``record_guid`` is neither a storno nor reversed by an archived
-    storno. Used by :func:`allowances.engine.is_reversed`.
+``async def archived_transactions_for_record(self, *, record_guid: uuid.UUID) -> list[Transaction]``
+    Every archived transaction of the record ``record_guid``, storno rows included, ordered by ``(created_at, id)``,
+    with the ``id``, ``wallet_id`` and ``storno_of_id`` they had in live storage and ``reversed_by_id`` from the
+    archived stornos. Used by :func:`allowances.engine.is_reversed` and :func:`allowances.engine.unfulfill`.
+
+``async def restore_wallet(self, *, wallet_id: object) -> Wallet | None``
+    Move the archived wallet ``wallet_id`` and its transactions back to live storage under the ids they had there,
+    delete the archived rows and return the live wallet (``scheduled`` empty); ``None`` when no archived wallet has
+    that id. Concurrent calls for one wallet are serialised: the later one waits and returns ``None``. Used by
+    :func:`allowances.engine.unfulfill` inside a unit of work, after ``lock_wallets``, in ascending wallet id.
+
+``async def find_drained_wallets(self, *, idle_since: datetime) -> list[Wallet]``
+    Live wallets with ``balance <= 0`` and without ``reset_config``, ``overdraft_limit``, ``allotment`` and
+    ``scheduled`` that hold at least one transaction, the newest of which is dated at or before ``idle_since``;
+    ordered by ``(created_at, id)``. Used by :func:`allowances.engine.archive_expired_wallets`.
 
 ``async def transactions_for_subject(self, *, subject: SubjectRef, kinds: Sequence[TransactionKind] | None, since: datetime, until: datetime) -> list[Transaction]``
     The transactions of every live wallet ``subject`` holds, valid or not, booked in ``[since, until]``, of one of
@@ -185,7 +199,8 @@ class Store(Protocol):
     async def archive_wallet(self, wallet: Wallet) -> None:
         """
         Move a wallet and its transactions to the backend's archive and delete the live rows. The
-        archive format is backend-specific.
+        archive format is backend-specific; it keeps the wallet's and the transactions' ids, which
+        the optional ``restore_wallet`` and ``archived_transactions_for_record`` return.
         """
         ...
 

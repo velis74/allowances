@@ -31,6 +31,7 @@ from allowances.engine import (
     close_wallet,
     consumed,
     credit,
+    DEFAULT_REFUND_WINDOW,
     effective_allowances,
     effective_balance,
     find_unattached_fulfillment_records,
@@ -80,6 +81,7 @@ from allowances.windows import window_start
 __version__ = "0.5.3"
 
 __all__ = [
+    "DEFAULT_REFUND_WINDOW",
     "Allowance",
     "AllowancesError",
     "CurrencyDefinition",

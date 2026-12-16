@@ -26,6 +26,7 @@ from allowances.definitions import (
     FeatureDefinition,
     FeatureSection,
 )
+from allowances.engine import DEFAULT_REFUND_WINDOW
 from allowances.errors import (
     AllowancesError,
     DefinitionNotFoundError,
@@ -83,6 +84,7 @@ transfer = synchronous(_engine.transfer)
 unfulfill = synchronous(_engine.unfulfill)
 
 __all__ = [
+    "DEFAULT_REFUND_WINDOW",
     "Allowance",
     "AllowancesError",
     "CurrencyDefinition",

@@ -2,6 +2,7 @@
 
 import uuid
 
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
@@ -101,6 +102,7 @@ def test_a_wallet_drained_through_the_shortcut_keeps_the_metadata_in_the_archive
     wallet = _opened(dj, alice, "5")
 
     dj.fulfill("send_email", 5, {"device": alice}, metadata=METADATA)
+    assert dj.archive_expired_wallets(refund_window=timedelta(0)) == 1
 
     archived = TransactionArchive.objects.get(original_wallet_id=wallet.id)
     assert (archived.kind, archived.amount, archived.metadata) == (TransactionKind.CONSUMPTION, Decimal("-5"), METADATA)

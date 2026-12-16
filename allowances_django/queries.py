@@ -16,7 +16,7 @@ from typing import Sequence
 
 from django.core.exceptions import ValidationError
 from django.db import connections, IntegrityError, OperationalError, transaction as db_transaction
-from django.db.models import Exists, OuterRef, Q, Subquery, Sum
+from django.db.models import F, OuterRef, Q, Subquery, Sum
 
 from allowances.types import (
     FulfillmentRecord as CoreRecord,
@@ -133,6 +133,27 @@ def to_transaction(row: Transaction, record_guid: uuid.UUID | None = None) -> Co
         actor=SubjectRef(row.actor_type, row.actor_id) if row.actor_type else None,
         metadata=row.metadata,
         reversed_by_id=getattr(row, "reversed_by_id", None),
+    )
+
+
+def archived_to_transaction(row: TransactionArchive, record_guid: uuid.UUID | None) -> CoreTransaction:
+    """
+    Archive row to value object, with the ids it had in live storage. ``reversed_by_id`` and ``storno_of_original_id``
+    come from annotations of the original ids.
+    """
+    return CoreTransaction(
+        id=row.original_transaction_id,
+        wallet_id=row.original_wallet_id,
+        kind=TransactionKind(row.kind),
+        amount=row.amount,
+        created_at=row.original_created_at,
+        record_guid=record_guid,
+        feature=row.feature,
+        storno_of_id=row.storno_of_original_id,
+        obj=ObjectRef(row.object_type, row.object_id) if row.object_type else None,
+        actor=SubjectRef(row.actor_type, row.actor_id) if row.actor_type else None,
+        metadata=row.metadata,
+        reversed_by_id=row.reversed_by_id,
     )
 
 
@@ -333,6 +354,83 @@ class DjangoQueries:
             self._qs(Transaction).filter(pk__in=storno_ids).delete()
         row.delete()
 
+    def restore_wallet(self, *, wallet_id: object) -> CoreWallet | None:
+        ids = _wallet_pks([wallet_id])
+        archive = _locked(self._qs(WalletArchive).filter(original_wallet_id__in=ids).order_by("id")).first()
+        if archive is None:
+            return None
+        row = Wallet(
+            pk=archive.original_wallet_id,
+            subject_type=archive.subject_type,
+            subject_id=archive.subject_id,
+            wallet_type=archive.wallet_type,
+            currency=archive.currency,
+            balance=archive.final_balance,
+            valid_from=archive.valid_from,
+            valid_until=archive.valid_until,
+            overdraft_limit=archive.overdraft_limit,
+            first_overdraft_at=archive.first_overdraft_at,
+            reset_config=archive.reset_config,
+            source=archive.source,
+            allotment=archive.allotment,
+            created_at=archive.original_created_at,
+        )
+        row.save(using=self.using, force_insert=True)
+
+        copies = list(
+            self._qs(TransactionArchive)
+            .filter(original_wallet_id=archive.original_wallet_id)
+            .annotate(storno_of_original_id=F("storno_of__original_transaction_id"))
+            .order_by("original_created_at", "original_transaction_id")
+        )
+        self._qs(Transaction).bulk_create(
+            [
+                Transaction(
+                    pk=copy.original_transaction_id,
+                    wallet_id=row.pk,
+                    record_id=copy.record_id,
+                    kind=copy.kind,
+                    amount=copy.amount,
+                    feature=copy.feature,
+                    object_type=copy.object_type,
+                    object_id=copy.object_id,
+                    actor_type=copy.actor_type,
+                    actor_id=copy.actor_id,
+                    metadata=copy.metadata,
+                    created_at=copy.original_created_at,
+                )
+                for copy in copies
+            ]
+        )
+        # Storno links, set once every original row exists.
+        for copy in copies:
+            if copy.storno_of_original_id is not None:
+                self._qs(Transaction).filter(pk=copy.original_transaction_id).update(
+                    storno_of_id=copy.storno_of_original_id
+                )
+
+        self._qs(TransactionArchive).filter(pk__in=[copy.pk for copy in copies]).update(storno_of=None)
+        self._qs(TransactionArchive).filter(pk__in=[copy.pk for copy in copies]).delete()
+        self._qs(WalletArchive).filter(pk=archive.pk).delete()
+        return to_wallet(row)
+
+    def find_drained_wallets(self, *, idle_since: datetime) -> list[CoreWallet]:
+        newest = Transaction.objects.filter(wallet=OuterRef("pk")).order_by("-created_at").values("created_at")[:1]
+        qs = (
+            self._qs(Wallet)
+            .filter(
+                balance__lte=0,
+                reset_config__isnull=True,
+                overdraft_limit__isnull=True,
+                allotment__isnull=True,
+                scheduled__isnull=True,
+            )
+            .annotate(last_entry_at=Subquery(newest))
+            .filter(last_entry_at__lte=idle_since)
+            .order_by("created_at", "id")
+        )
+        return [to_wallet(row) for row in qs]
+
     # -- ledger --------------------------------------------------------------------------------
 
     def sum_transactions(self, *, wallet_id: object, since: datetime, until: datetime) -> Decimal:
@@ -409,18 +507,21 @@ class DjangoQueries:
             qs = _locked(qs)
         return [to_transaction(row, record_guid=record_guid) for row in qs]
 
-    def has_unreversed_archived_entries(self, *, record_guid: uuid.UUID) -> bool:
+    def archived_transactions_for_record(self, *, record_guid: uuid.UUID) -> list[CoreTransaction]:
         record_id = self._record_id(record_guid)
         if record_id is None:
-            return False
-        stornos = TransactionArchive.objects.filter(storno_of=OuterRef("pk"))
-        return (
+            return []
+        stornos = TransactionArchive.objects.filter(storno_of=OuterRef("pk")).values("original_transaction_id")[:1]
+        qs = (
             self._qs(TransactionArchive)
             .filter(record_id=record_id)
-            .exclude(kind=str(TransactionKind.STORNO))
-            .exclude(Exists(stornos))
-            .exists()
+            .annotate(
+                reversed_by_id=Subquery(stornos),
+                storno_of_original_id=F("storno_of__original_transaction_id"),
+            )
+            .order_by("original_created_at", "original_transaction_id")
         )
+        return [archived_to_transaction(row, record_guid) for row in qs]
 
     def transactions_for_object(self, *, obj: ObjectRef) -> list[CoreTransaction]:
         qs = (

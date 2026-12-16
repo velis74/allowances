@@ -20,7 +20,7 @@ from typing import AsyncIterator, Sequence
 
 import adorm
 
-from adorm import Exists, OuterRef, Q, Subquery, Sum
+from adorm import OuterRef, Q, Subquery, Sum
 from adorm.settings import profiles
 
 from allowances.types import (
@@ -120,6 +120,29 @@ def to_transaction(row: Transaction, record_guid: uuid.UUID | None) -> CoreTrans
         actor=SubjectRef(row.actor_type, row.actor_id) if row.actor_type else None,
         metadata=row.metadata,
         reversed_by_id=getattr(row, "reversed_by_id", None),
+    )
+
+
+def archived_to_transaction(
+    row: TransactionArchive, record_guid: uuid.UUID | None, original_of: dict, reversed_by_id: int | None
+) -> CoreTransaction:
+    """
+    Archive row to value object, with the ids it had in live storage; ``original_of`` maps archive row ids to the
+    original transaction ids.
+    """
+    return CoreTransaction(
+        id=row.original_transaction_id,
+        wallet_id=row.original_wallet_id,
+        kind=TransactionKind(row.kind),
+        amount=row.amount,
+        created_at=row.original_created_at,
+        record_guid=record_guid,
+        feature=row.feature,
+        storno_of_id=original_of.get(row.storno_of_id),
+        obj=ObjectRef(row.object_type, row.object_id) if row.object_type else None,
+        actor=SubjectRef(row.actor_type, row.actor_id) if row.actor_type else None,
+        metadata=row.metadata,
+        reversed_by_id=reversed_by_id,
     )
 
 
@@ -373,6 +396,93 @@ class AdormStore:
             await self._m(Transaction).filter(id__in=storno_ids).delete()
         await self._m(Wallet).filter(id=row.id).delete()
 
+    async def restore_wallet(self, *, wallet_id: object) -> CoreWallet | None:
+        ids = _wallet_pks([wallet_id])
+        if not ids:
+            return None
+        archive = await (
+            self._m(WalletArchive).filter(original_wallet_id=ids[0]).order_by("id").select_for_update().first()
+        )
+        if archive is None:
+            return None
+        now = _now()
+        row = await self._m(Wallet).create(
+            id=archive.original_wallet_id,
+            subject_type=archive.subject_type,
+            subject_id=archive.subject_id,
+            wallet_type=archive.wallet_type,
+            currency=archive.currency,
+            balance=archive.final_balance,
+            valid_from=archive.valid_from,
+            valid_until=archive.valid_until,
+            overdraft_limit=archive.overdraft_limit,
+            first_overdraft_at=archive.first_overdraft_at,
+            reset_config=archive.reset_config,
+            source=archive.source,
+            allotment=archive.allotment,
+            scheduled=None,
+            created_at=archive.original_created_at,
+            updated_at=now,
+        )
+
+        copies = [
+            copy
+            async for copy in self._m(TransactionArchive)
+            .filter(original_wallet_id=archive.original_wallet_id)
+            .order_by("original_created_at", "original_transaction_id")
+        ]
+        if copies:
+            await self._m(Transaction).bulk_create(
+                [
+                    Transaction(
+                        id=copy.original_transaction_id,
+                        wallet_id=row.id,
+                        record_id=copy.record_id,
+                        kind=copy.kind,
+                        amount=copy.amount,
+                        feature=copy.feature,
+                        object_type=copy.object_type,
+                        object_id=copy.object_id,
+                        actor_type=copy.actor_type,
+                        actor_id=copy.actor_id,
+                        metadata=copy.metadata,
+                        created_at=copy.original_created_at,
+                    )
+                    for copy in copies
+                ]
+            )
+            # Storno links, set once every original row exists.
+            original_of = {copy.id: copy.original_transaction_id for copy in copies}
+            for copy in copies:
+                if copy.storno_of_id in original_of:
+                    await (
+                        self._m(Transaction)
+                        .filter(id=copy.original_transaction_id)
+                        .update(storno_of_id=original_of[copy.storno_of_id])
+                    )
+            copy_rows = self._m(TransactionArchive).filter(id__in=list(original_of))
+            await copy_rows.update(storno_of_id=None)
+            await copy_rows.delete()
+        await self._m(WalletArchive).filter(id=archive.id).delete()
+        return to_wallet(row)
+
+    async def find_drained_wallets(self, *, idle_since: datetime) -> list[CoreWallet]:
+        newest = Transaction.objects.filter(wallet_id=OuterRef("id")).order_by("-created_at").values("created_at")[:1]
+        qs = (
+            self._m(Wallet)
+            .filter(
+                balance__lte=0,
+                reset_config__isnull=True,
+                overdraft_limit__isnull=True,
+                allotment__isnull=True,
+                scheduled__isnull=True,
+            )
+            .annotate(last_entry_at=Subquery(newest))
+            .filter(last_entry_at__lte=idle_since)
+            .order_by("created_at", "id")
+        )
+        return await self._wallets(qs)
+
     # -- ledger --------------------------------------------------------------------------------
 
     async def sum_transactions(self, *, wallet_id: object, since: datetime, until: datetime) -> Decimal:
@@ -449,18 +559,20 @@ class AdormStore:
             qs = qs.select_for_update()
         return [to_transaction(row, record_guid) async for row in qs]
 
-    async def has_unreversed_archived_entries(self, *, record_guid: uuid.UUID) -> bool:
+    async def archived_transactions_for_record(self, *, record_guid: uuid.UUID) -> list[CoreTransaction]:
         record_id = await self._record_id(record_guid)
         if record_id is None:
-            return False
-        stornos = TransactionArchive.objects.filter(storno_of_id=OuterRef("id"))
-        return await (
-            self._m(TransactionArchive)
+            return []
+        rows = [
+            row
+            async for row in self._m(TransactionArchive)
             .filter(record_id=record_id)
-            .exclude(kind=str(TransactionKind.STORNO))
-            .exclude(Exists(stornos))
-            .exists()
-        )
+            .order_by("original_created_at", "original_transaction_id")
+        ]
+        # A storno and the entry it reverses belong to one record.
+        original_of = {row.id: row.original_transaction_id for row in rows}
+        reversed_by = {row.storno_of_id: row.original_transaction_id for row in rows if row.storno_of_id is not None}
+        return [archived_to_transaction(row, record_guid, original_of, reversed_by.get(row.id)) for row in rows]
 
     async def transactions_for_object(self, *, obj: ObjectRef) -> list[CoreTransaction]:
         rows = [

@@ -209,6 +209,35 @@ class MemoryStore:
                 self.archived_transactions.append(txn)
                 del self._transactions[txn_id]
 
+    async def restore_wallet(self, *, wallet_id: object) -> Wallet | None:
+        wallet = next((w for w in self.archived_wallets if w.id == wallet_id), None)
+        if wallet is None:
+            return None
+        wallet = replace(wallet, scheduled=None)
+        self.archived_wallets = [w for w in self.archived_wallets if w.id != wallet_id]
+        self._wallets[wallet.id] = wallet
+        for txn in [t for t in self.archived_transactions if t.wallet_id == wallet_id]:
+            self._transactions[txn.id] = txn
+        self.archived_transactions = [t for t in self.archived_transactions if t.wallet_id != wallet_id]
+        return wallet
+
+    async def find_drained_wallets(self, *, idle_since: datetime) -> list[Wallet]:
+        newest: dict = {}
+        for txn in self._transactions.values():
+            newest[txn.wallet_id] = max(newest.get(txn.wallet_id, txn.created_at), txn.created_at)
+        found = [
+            w
+            for w in self._wallets.values()
+            if w.balance <= 0
+            and not w.reset_config
+            and w.overdraft_limit is None
+            and w.allotment is None
+            and not w.scheduled
+            and w.id in newest
+            and newest[w.id] <= idle_since
+        ]
+        return sorted(found, key=lambda w: self._sort_key("wallet", w))
+
     # -- ledger --------------------------------------------------------------------------------
 
     async def sum_transactions(self, *, wallet_id: object, since: datetime, until: datetime) -> Decimal:
@@ -279,10 +308,13 @@ class MemoryStore:
         ]
         return self._read(found)
 
-    async def has_unreversed_archived_entries(self, *, record_guid: uuid.UUID) -> bool:
+    async def archived_transactions_for_record(self, *, record_guid: uuid.UUID) -> list[Transaction]:
         archived = [t for t in self.archived_transactions if t.record_guid == record_guid]
-        reversed_ids = {t.storno_of_id for t in archived if t.storno_of_id is not None}
-        return any(t.kind != TransactionKind.STORNO and t.id not in reversed_ids for t in archived)
+        reversed_by = {t.storno_of_id: t.id for t in self.archived_transactions if t.storno_of_id is not None}
+        return [
+            _detached(replace(t, reversed_by_id=reversed_by.get(t.id)))
+            for t in sorted(archived, key=lambda t: self._sort_key("transaction", t))
+        ]
 
     async def transactions_for_object(self, *, obj: ObjectRef) -> list[Transaction]:
         found = [t for t in self._transactions.values() if t.obj == obj]

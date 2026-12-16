@@ -125,14 +125,15 @@ async def test_a_purchased_wallet_survives_a_plan_switch(store, alice):
     assert (await store.get_wallet(planned.id)).valid_until is not None
 
 
-async def test_a_drained_purchased_wallet_is_archived(store, alice, provider):
+async def test_a_drained_purchased_wallet_stays_live_and_takes_a_credit(store, alice, provider):
     bought = await open_wallet(
         store, alice, WalletSpec(WalletType.CONSUMABLE, "credits", Decimal("5")), source="purchase"
     )
 
     await fulfill(store, "send_email", 5, {"device": alice}, provider)
+    await credit(store, bought.id, "4")
 
-    assert await store.get_wallet(bought.id) is None
+    assert (await store.get_wallet(bought.id)).balance == Decimal("4")
 
 
 # -- budgets: adjust_wallet and consumed ---------------------------------------------------------
