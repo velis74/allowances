@@ -29,6 +29,10 @@ asynchronous context manager. A store whose methods and context manager never su
 nothing that yields to the event loop) also serves the synchronous API, :mod:`allowances.sync`, which runs
 the engine's coroutines without an event loop. A store that suspends works only with the asynchronous API.
 
+**Reversal link.** Every :class:`~allowances.types.Transaction` a read method returns carries ``reversed_by_id``, the
+id of the storno whose ``storno_of_id`` is the entry, read in the same query. A store that leaves it ``None`` serves
+every engine function; its callers see no entry as reversed.
+
 A backend raises :class:`allowances.errors.UnsupportedOperationError` for an operation it does not
 support.
 
@@ -45,7 +49,7 @@ nothing: ``acquire_wallet`` takes ``lock_memberships`` instead.
 ``async def subject_wallet_ids(self, *, subject: SubjectRef, actors: bool) -> list[object]``
     Ids of every live wallet of ``subject``, valid or not, and with ``actors`` also of every live wallet holding a
     transaction whose actor is ``subject``; ascending, each once. Used by :func:`allowances.engine.reassign_subject`,
-    together with ``reassign_subject``.
+    together with ``reassign_subject``, and by :func:`allowances.engine.transactions_for_subject`.
 
 ``async def reassign_subject(self, *, old: SubjectRef, new: SubjectRef, actors: bool) -> None``
     Replace ``old`` with ``new`` as the subject of every live and archived wallet and every modifier, and as member

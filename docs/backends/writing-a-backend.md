@@ -52,6 +52,10 @@ store. It is `runtime_checkable`, so `isinstance(obj, Store)` works.
 
 Methods take and return the frozen dataclasses of `allowances.types`, never storage rows.
 
+Every `Transaction` a read method returns carries `reversed_by_id`, the id of the storno whose `storno_of_id` is the
+entry, read in the same query (a correlated subquery on the unique `storno_of` column). A store that leaves it `None`
+works with every engine function, but its callers see no entry as reversed.
+
 ## Optional methods
 
 ```python
@@ -69,7 +73,8 @@ and serves every engine function except [`transactions_for_object`](/api/core#tr
     async def reassign_subject(self, *, old, new, actors: bool) -> None: ...
 ```
 
-[`reassign_subject`](/api/core#reassign-subject) needs both; without them it raises `UnsupportedOperationError`.
+[`reassign_subject`](/api/core#reassign-subject) needs both, [`transactions_for_subject`](/api/core#transactions-for-subject)
+needs `subject_wallet_ids`; without them they raise `UnsupportedOperationError`.
 `subject_wallet_ids` returns the ids of every live wallet of `subject`, valid or not, and with `actors` also of every
 live wallet holding a transaction whose actor is `subject`; ascending, each once. `reassign_subject`
 replaces `old` with `new` as the subject of every live and archived wallet and every modifier, and as member and as

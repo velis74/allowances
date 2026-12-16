@@ -16,7 +16,7 @@ from typing import Sequence
 
 from django.core.exceptions import ValidationError
 from django.db import connections, IntegrityError, OperationalError, transaction as db_transaction
-from django.db.models import Q, Sum
+from django.db.models import OuterRef, Q, Subquery, Sum
 
 from allowances.types import (
     FulfillmentRecord as CoreRecord,
@@ -107,8 +107,17 @@ def to_wallet(row: Wallet) -> CoreWallet:
     )
 
 
+def _with_reversed_by(qs):
+    """``qs`` with ``reversed_by_id``, the id of the row's storno, read in the same query."""
+    stornos = Transaction.objects.filter(storno_of=OuterRef("pk")).values("pk")[:1]
+    return qs.annotate(reversed_by_id=Subquery(stornos))
+
+
 def to_transaction(row: Transaction, record_guid: uuid.UUID | None = None) -> CoreTransaction:
-    """Row to value object. A given ``record_guid`` is used instead of following the record foreign key."""
+    """
+    Row to value object. A given ``record_guid`` is used instead of following the record foreign key.
+    ``reversed_by_id`` comes from the :func:`_with_reversed_by` annotation; ``None`` without it.
+    """
     if record_guid is None and row.record_id is not None:
         record_guid = row.record.guid
     return CoreTransaction(
@@ -123,6 +132,7 @@ def to_transaction(row: Transaction, record_guid: uuid.UUID | None = None) -> Co
         obj=ObjectRef(row.object_type, row.object_id) if row.object_type else None,
         actor=SubjectRef(row.actor_type, row.actor_id) if row.actor_type else None,
         metadata=row.metadata,
+        reversed_by_id=getattr(row, "reversed_by_id", None),
     )
 
 
@@ -335,7 +345,7 @@ class DjangoQueries:
 
     def transactions_for_wallet(self, *, wallet_id: object, since: datetime, until: datetime) -> list[CoreTransaction]:
         qs = (
-            self._qs(Transaction)
+            _with_reversed_by(self._qs(Transaction))
             .filter(wallet_id=wallet_id, created_at__gte=since, created_at__lte=until)
             .select_related("record")
             .order_by("created_at", "id")
@@ -376,14 +386,14 @@ class DjangoQueries:
         if record_id is None:
             return []
         # Filter on record_id, not record__guid: no join, so FOR UPDATE locks only transaction rows.
-        qs = self._qs(Transaction).filter(record_id=record_id).order_by("created_at", "id")
+        qs = _with_reversed_by(self._qs(Transaction)).filter(record_id=record_id).order_by("created_at", "id")
         if lock:
             qs = _locked(qs)
         return [to_transaction(row, record_guid=record_guid) for row in qs]
 
     def transactions_for_object(self, *, obj: ObjectRef) -> list[CoreTransaction]:
         qs = (
-            self._qs(Transaction)
+            _with_reversed_by(self._qs(Transaction))
             .filter(object_type=obj.type, object_id=obj.id)
             .select_related("record")
             .order_by("created_at", "id")

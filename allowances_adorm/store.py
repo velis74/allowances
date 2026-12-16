@@ -20,7 +20,7 @@ from typing import AsyncIterator, Sequence
 
 import adorm
 
-from adorm import Q, Sum
+from adorm import OuterRef, Q, Subquery, Sum
 from adorm.settings import profiles
 
 from allowances.types import (
@@ -103,7 +103,10 @@ def to_wallet(row: Wallet) -> CoreWallet:
 
 
 def to_transaction(row: Transaction, record_guid: uuid.UUID | None) -> CoreTransaction:
-    """Row to value object; ``record_guid`` is the guid of the row's fulfilment record."""
+    """
+    Row to value object; ``record_guid`` is the guid of the row's fulfilment record. ``reversed_by_id`` comes from
+    the :meth:`AdormStore._transactions` annotation; ``None`` without it.
+    """
     return CoreTransaction(
         id=row.id,
         wallet_id=row.wallet_id,
@@ -116,6 +119,7 @@ def to_transaction(row: Transaction, record_guid: uuid.UUID | None) -> CoreTrans
         obj=ObjectRef(row.object_type, row.object_id) if row.object_type else None,
         actor=SubjectRef(row.actor_type, row.actor_id) if row.actor_type else None,
         metadata=row.metadata,
+        reversed_by_id=getattr(row, "reversed_by_id", None),
     )
 
 
@@ -178,6 +182,11 @@ class AdormStore:
             return {}
         rows = self._m(FulfillmentRecord).filter(id__in=list(ids)).values_list("id", "guid")
         return {pk: guid async for pk, guid in rows}
+
+    def _transactions(self):
+        """Transaction rows with ``reversed_by_id``, the id of the row's storno, read in the same query."""
+        stornos = Transaction.objects.filter(storno_of_id=OuterRef("id")).values("id")[:1]
+        return self._m(Transaction).annotate(reversed_by_id=Subquery(stornos))
 
     async def _wallets(self, qs) -> list[CoreWallet]:
         return [to_wallet(row) async for row in qs]
@@ -379,7 +388,7 @@ class AdormStore:
     ) -> list[CoreTransaction]:
         rows = [
             row
-            async for row in self._m(Transaction)
+            async for row in self._transactions()
             .filter(wallet_id=wallet_id, created_at__gte=since, created_at__lte=until)
             .order_by("created_at", "id")
         ]
@@ -419,7 +428,7 @@ class AdormStore:
         if record_id is None:
             return []
         # Filter on record_id, not record__guid: no join, so FOR UPDATE locks only transaction rows.
-        qs = self._m(Transaction).filter(record_id=record_id).order_by("created_at", "id")
+        qs = self._transactions().filter(record_id=record_id).order_by("created_at", "id")
         if lock:
             qs = qs.select_for_update()
         return [to_transaction(row, record_guid) async for row in qs]
@@ -427,7 +436,7 @@ class AdormStore:
     async def transactions_for_object(self, *, obj: ObjectRef) -> list[CoreTransaction]:
         rows = [
             row
-            async for row in self._m(Transaction)
+            async for row in self._transactions()
             .filter(object_type=obj.type, object_id=obj.id)
             .order_by("created_at", "id")
         ]

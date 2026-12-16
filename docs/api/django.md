@@ -20,6 +20,7 @@ from allowances_django.shortcuts import (
     peek, fulfill, attach, unfulfill, plan_switch, cancel_scheduled_switch,
     open_wallet, acquire_wallet, credit, transfer, adjust_wallet, close_wallet, consumed,
     archive_expired_wallets, find_unattached_fulfillment_records, transactions_for_object,
+    transactions_for_wallet, transactions_for_subject, is_reversed,
     add_member, remove_member, groups_of, effective_allowances, reassign_subject,
 )
 ```
@@ -44,6 +45,10 @@ async def consumed(wallet, since, until, *, store=None)
 async def archive_expired_wallets(at=None, *, store=None)
 async def find_unattached_fulfillment_records(older_than=None, *, store=None)
 async def transactions_for_object(obj, *, store=None) -> list[Transaction]
+async def transactions_for_wallet(wallet, *, since=None, until=None, store=None) -> list[Transaction]
+async def transactions_for_subject(subject, *, kinds=None, since=None, until=None,
+                                   store=None) -> list[Transaction]
+async def is_reversed(guid, *, lock=False, store=None) -> bool
 async def add_member(member, group, *, store=None)
 async def remove_member(member, group, *, store=None) -> bool
 async def groups_of(obj, *, store=None) -> list
@@ -63,6 +68,9 @@ object is left out.
 
 `transactions_for_object` is [`allowances.transactions_for_object`](/api/core#transactions-for-object) with the store
 supplied; `obj` is a model instance or an `ObjectRef`, converted as by `attach`.
+[`transactions_for_wallet`](/api/core#transactions-for-wallet),
+[`transactions_for_subject`](/api/core#transactions-for-subject) and [`is_reversed`](/api/core#is-reversed) are the
+engine functions with the store supplied.
 
 `reassign_subject` is [`allowances.reassign_subject`](/api/core#reassign-subject) with the store supplied; `old` and
 `new` are model instances or `SubjectRef`s. See [Merging duplicate subjects](/guide/merging-subjects).

@@ -77,7 +77,7 @@ async def test_unfulfill_after_attach_adds_the_stornos_and_nets_to_zero(store, a
         (wallet.id, TransactionKind.STORNO, Decimal("3")),
     ]
     original, storno = entries
-    assert storno.storno_of_id == original.id
+    assert (storno.storno_of_id, original.reversed_by_id) == (original.id, storno.id)
     assert (storno.actor, storno.metadata) == (bob, {"step": 1})
     assert _net(entries) == Decimal("0")
 

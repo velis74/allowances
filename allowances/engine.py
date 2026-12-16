@@ -2,7 +2,8 @@
 The fulfilment engine: ``peek``, ``fulfill``, ``attach``, ``unfulfill``, ``credit``, ``transfer``,
 ``open_wallet``, ``acquire_wallet``, ``adjust_wallet``, ``close_wallet``, ``consumed``, ``effective_balance``,
 ``plan_switch``, ``cancel_scheduled_switch``, ``effective_allowances``, ``archive_expired_wallets``,
-``find_unattached_fulfillment_records``, ``transactions_for_object``, the membership functions
+``find_unattached_fulfillment_records``, the ledger reads ``transactions_for_object``, ``transactions_for_wallet``,
+``transactions_for_subject`` and ``is_reversed``, the membership functions
 ``add_member``, ``remove_member`` and ``groups_of``, and ``reassign_subject``.
 
 The module contains no storage code. It operates on a :class:`~allowances.store.Store` and a
@@ -22,7 +23,7 @@ import copy
 import uuid
 
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Iterable, Sequence
 
@@ -64,6 +65,11 @@ class _Draw:
 
 
 _ZERO = Decimal("0")
+
+# Bounds of an open ``since`` / ``until``, a day inside ``datetime``'s range so a conversion to a database's time
+# zone stays in range.
+_EARLIEST = datetime(1, 1, 2, tzinfo=timezone.utc)
+_LATEST = datetime(9999, 12, 30, tzinfo=timezone.utc)
 
 
 def _metadata(metadata: dict | None) -> dict | None:
@@ -1277,6 +1283,65 @@ async def transactions_for_object(store: Store, obj: ObjectRef) -> list[Transact
                     entries.append(txn)
                     seen.add(txn.id)
     return sorted(entries, key=lambda t: (t.created_at, t.id))
+
+
+async def transactions_for_wallet(
+    store: Store, wallet_id: object, *, since: datetime | None = None, until: datetime | None = None
+) -> list[Transaction]:
+    """
+    The ledger entries of a live wallet booked in ``[since, until]``, stornos included, oldest first; ``None`` leaves
+    a bound open. An archived or unknown wallet gives an empty list.
+    """
+    return await store.transactions_for_wallet(
+        wallet_id=wallet_id,
+        since=_EARLIEST if since is None else since,
+        until=_LATEST if until is None else until,
+    )
+
+
+async def transactions_for_subject(
+    store: Store,
+    subject: SubjectRef,
+    *,
+    kinds: Sequence[TransactionKind] | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+) -> list[Transaction]:
+    """
+    The ledger entries of every live wallet ``subject`` holds, valid or not, booked in ``[since, until]`` (``None``
+    leaves a bound open), ordered by ``(created_at, id)``. ``kinds`` limits the entries to those kinds. Wallets of
+    the subject's groups and archived wallets are not included.
+
+    Raises :class:`~allowances.errors.UnsupportedOperationError` when the store has no ``subject_wallet_ids``.
+    """
+    wallet_ids = getattr(store, "subject_wallet_ids", None)
+    if wallet_ids is None:
+        raise UnsupportedOperationError(f"{type(store).__name__} does not implement subject_wallet_ids")
+    wanted = None if kinds is None else {TransactionKind(kind) for kind in kinds}
+    entries = []
+    async with store.unit_of_work():
+        for wallet_id in await wallet_ids(subject=subject, actors=False):
+            entries += await transactions_for_wallet(store, wallet_id, since=since, until=until)
+    if wanted is not None:
+        entries = [t for t in entries if t.kind in wanted]
+    return sorted(entries, key=lambda t: (t.created_at, t.id))
+
+
+async def is_reversed(store: Store, guid: uuid.UUID, *, lock: bool = False) -> bool:
+    """
+    Whether every live entry of the fulfilment record ``guid`` is a storno or has one; ``True`` also for a record
+    without live entries, which :func:`unfulfill` leaves unchanged.
+
+    ``lock=True`` locks the record as :func:`unfulfill` does, until the caller's unit of work ends, so a reversal or
+    replacement decided on the answer is not raced by another one. Raises
+    :class:`~allowances.errors.RecordNotFoundError` for an unknown ``guid``.
+    """
+    async with store.unit_of_work():
+        if await store.get_record(guid, lock=lock) is None:
+            raise RecordNotFoundError(f"No fulfillment record with guid {guid}")
+        transactions = await store.transactions_for_record(record_guid=guid)
+    reversed_ids = {t.storno_of_id for t in transactions if t.storno_of_id is not None}
+    return all(t.kind == TransactionKind.STORNO or t.id in reversed_ids for t in transactions)
 
 
 # -------------------------------------------------------------------------------------------------

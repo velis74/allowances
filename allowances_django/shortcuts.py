@@ -24,7 +24,7 @@ from typing import Sequence
 from allowances import engine
 from allowances.definitions import DefinitionProvider
 from allowances.store import Store
-from allowances.types import Allowance, FulfillmentResult, Transaction, Wallet, WalletSpec, WalletType
+from allowances.types import Allowance, FulfillmentResult, Transaction, TransactionKind, Wallet, WalletSpec, WalletType
 from allowances_django.config import default_store
 from allowances_django.permissions import PermissionProvider
 from allowances_django.providers import SettingsProvider
@@ -106,6 +106,40 @@ async def transactions_for_object(obj, *, store: Store | None = None) -> list[Tr
     and the stornos that reverse them; see :func:`allowances.engine.transactions_for_object`.
     """
     return await engine.transactions_for_object(get_store(store), object_ref(obj))
+
+
+async def transactions_for_wallet(
+    wallet, *, since: datetime | None = None, until: datetime | None = None, store: Store | None = None
+) -> list[Transaction]:
+    """
+    The ledger entries of ``wallet`` (a wallet, a wallet row or its id) booked in ``[since, until]``, oldest first;
+    see :func:`allowances.engine.transactions_for_wallet`.
+    """
+    return await engine.transactions_for_wallet(get_store(store), _wallet_id(wallet), since=since, until=until)
+
+
+async def transactions_for_subject(
+    subject,
+    *,
+    kinds: Sequence[TransactionKind] | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    store: Store | None = None,
+) -> list[Transaction]:
+    """
+    The ledger entries of every live wallet ``subject`` (a model instance or ``SubjectRef``) holds, oldest first;
+    see :func:`allowances.engine.transactions_for_subject`.
+    """
+    return await engine.transactions_for_subject(
+        get_store(store), subject_ref(subject), kinds=kinds, since=since, until=until
+    )
+
+
+async def is_reversed(guid: uuid.UUID, *, lock: bool = False, store: Store | None = None) -> bool:
+    """
+    Whether every live entry under ``guid`` is reversed; see :func:`allowances.engine.is_reversed`.
+    """
+    return await engine.is_reversed(get_store(store), guid, lock=lock)
 
 
 async def unfulfill(guid: uuid.UUID, *, at: datetime | None = None, actor=None, store: Store | None = None) -> None:

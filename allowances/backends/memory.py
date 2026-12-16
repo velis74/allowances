@@ -115,6 +115,14 @@ class MemoryStore:
     def _sort_key(self, kind: str, obj):
         return (obj.created_at, self._created_seq.get((kind, obj.id), 0), obj.id)
 
+    def _read(self, found: list[Transaction]) -> list[Transaction]:
+        """``found`` as returned to a caller: ordered, detached, with ``reversed_by_id`` filled in."""
+        reversed_by = {t.storno_of_id: t.id for t in self._transactions.values() if t.storno_of_id is not None}
+        return [
+            _detached(replace(t, reversed_by_id=reversed_by.get(t.id)))
+            for t in sorted(found, key=lambda t: self._sort_key("transaction", t))
+        ]
+
     # -- wallets -------------------------------------------------------------------------------
 
     async def find_wallets(
@@ -217,7 +225,7 @@ class MemoryStore:
         self, *, wallet_id: object, since: datetime, until: datetime
     ) -> list[Transaction]:
         found = [t for t in self._transactions.values() if t.wallet_id == wallet_id and since <= t.created_at <= until]
-        return [_detached(t) for t in sorted(found, key=lambda t: self._sort_key("transaction", t))]
+        return self._read(found)
 
     async def create_transaction(
         self,
@@ -253,11 +261,11 @@ class MemoryStore:
 
     async def transactions_for_record(self, *, record_guid: uuid.UUID, lock: bool = False) -> list[Transaction]:
         found = [t for t in self._transactions.values() if t.record_guid == record_guid]
-        return [_detached(t) for t in sorted(found, key=lambda t: self._sort_key("transaction", t))]
+        return self._read(found)
 
     async def transactions_for_object(self, *, obj: ObjectRef) -> list[Transaction]:
         found = [t for t in self._transactions.values() if t.obj == obj]
-        return [_detached(t) for t in sorted(found, key=lambda t: self._sort_key("transaction", t))]
+        return self._read(found)
 
     async def attach_object(self, *, transaction_ids: Sequence[object], obj: ObjectRef) -> None:
         for txn_id in transaction_ids:

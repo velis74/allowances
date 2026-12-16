@@ -91,6 +91,30 @@ The Django shortcut takes the model instance: `await transactions_for_object(mes
 Stornos are found through the entries they reverse, so a reversal shows up under the object even though `attach` ran
 before it. Entries of [archived](/guide/plans-and-archival) wallets are no longer in live storage and are not returned.
 
+## Reading the ledger
+
+`transactions_for_wallet` returns a wallet's entries and `transactions_for_subject` those of every wallet a subject
+holds, both optionally limited to `[since, until]`; `transactions_for_subject` also by kind. Every entry names its
+counterpart in both directions: a storno its original in `storno_of_id`, an original its storno in `reversed_by_id`.
+A statement lists each transfer with its state without pairing entries by hand:
+
+```python
+legs = await transactions_for_subject(store, club, kinds=[TransactionKind.TRANSFER])
+for leg in legs:
+    print(leg.created_at, leg.amount, leg.actor, "reversed" if leg.reversed_by_id else "")
+```
+
+`is_reversed(store, guid)` tells whether everything under a guid has been reversed. With `lock=True` inside the
+caller's unit of work it serialises with `unfulfill` of the same guid, so a settlement that replaces a reservation
+decides once:
+
+```python
+async with store.unit_of_work():
+    if not await is_reversed(store, guid, lock=True):
+        await unfulfill(store, guid)
+        await fulfill(store, "send_sms", actual, subjects, provider, metadata=metadata)
+```
+
 ## Recovery sweep
 
 A consumption entry with no attached object is a fulfilment whose business operation may have failed. Credits and

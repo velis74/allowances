@@ -241,6 +241,40 @@ A storno that reverses an entry of another object is left out. Entries of archiv
 object gives `[]`. Raises `UnsupportedOperationError` when the store does not implement the optional
 `transactions_for_object` (see [Store](#store)).
 
+### `transactions_for_wallet`
+
+```python
+async def transactions_for_wallet(store, wallet_id, *, since=None, until=None) -> list[Transaction]
+```
+
+The ledger entries of a live wallet booked in `[since, until]`, stornos included, ordered by `(created_at, id)`; `None`
+leaves a bound open. Each entry carries `storno_of_id` and `reversed_by_id`, so an entry reversed after `until` still
+names its storno. An archived or unknown wallet gives `[]`. See [Reading the ledger](/guide/reversals#reading-the-ledger).
+
+### `transactions_for_subject`
+
+```python
+async def transactions_for_subject(store, subject: SubjectRef, *, kinds=None, since=None,
+                                   until=None) -> list[Transaction]
+```
+
+The ledger entries of every live wallet `subject` holds, valid or not, booked in `[since, until]` (`None` leaves a bound
+open), ordered by `(created_at, id)`. `kinds` (a list of `TransactionKind`) limits the result to those kinds. Wallets of
+the subject's groups and archived wallets are not included. Raises `UnsupportedOperationError` when the store does not
+implement the optional `subject_wallet_ids` (see [Store](#store)).
+
+### `is_reversed`
+
+```python
+async def is_reversed(store, guid, *, lock=False) -> bool
+```
+
+Whether every live entry of the fulfilment record `guid` is a storno or has one, as after `unfulfill(guid)`; `True` also
+for a record without live entries. An entry added under the guid after the reversal makes it `False` again.
+`lock=True` locks the record as `unfulfill` does, until the caller's unit of work ends, so a reversal or replacement
+decided on the answer within that unit of work does not race another one. Raises `RecordNotFoundError` for an unknown
+`guid`.
+
 ### `add_member`
 
 ```python
@@ -384,7 +418,10 @@ written by the engine).
 ### `Transaction`
 
 `id`, `wallet_id`, `kind`, `amount` (signed), `created_at`, `record_guid`, `feature`, `storno_of_id`, `obj`, `actor`,
-`metadata`.
+`metadata`, `reversed_by_id`.
+
+`storno_of_id` is the id of the entry a storno reverses. `reversed_by_id` is the id of the storno that reverses the
+entry, `None` while it is not reversed; the stores shipped with the library fill it on every entry they read.
 
 `amount` is negative for consumption and for the debit leg of a transfer, positive for a grant and for the credit leg of
 a transfer, zero for the use of a right; a storno carries the negated amount of the entry it reverses. `actor` is the
@@ -487,8 +524,9 @@ wallet ids, and [Writing a backend](/backends/writing-a-backend) for the full me
 `transactions_for_object(*, obj)`, `subject_wallet_ids(*, subject, actors)`, `reassign_subject(*, old, new, actors)`
 and `lock_subject(*, subject)` are optional store methods, not members of the protocol, so `isinstance(store, Store)`
 does not depend on them. Without `transactions_for_object`, the engine function
-[`transactions_for_object`](#transactions-for-object) raises `UnsupportedOperationError`; without `subject_wallet_ids`
-or `reassign_subject`, [`reassign_subject`](#reassign-subject) does. Without `lock_subject`,
+[`transactions_for_object`](#transactions-for-object) raises `UnsupportedOperationError`; without `subject_wallet_ids`,
+[`transactions_for_subject`](#transactions-for-subject) does; without `subject_wallet_ids` or the store's
+`reassign_subject`, [`reassign_subject`](#reassign-subject) does. Without `lock_subject`,
 [`acquire_wallet`](#acquire-wallet) serialises through the membership lock. Every other function works. All stores
 shipped with the library implement them.
 
@@ -499,8 +537,9 @@ The synchronous API; see [Synchronous API](/guide/synchronous).
 Every engine function above, with the same name, signature and docstring, as a plain function that returns what the
 coroutine returns: `add_member`, `adjust_wallet`, `archive_expired_wallets`, `attach`, `cancel_scheduled_switch`,
 `close_wallet`, `consumed`, `credit`, `effective_allowances`, `effective_balance`,
-`find_unattached_fulfillment_records`, `fulfill`, `groups_of`, `open_wallet`, `peek`, `plan_switch`,
-`reassign_subject`, `remove_member`, `transactions_for_object`, `transfer`, `unfulfill`. The types, definitions,
+`find_unattached_fulfillment_records`, `fulfill`, `groups_of`, `is_reversed`, `open_wallet`, `peek`, `plan_switch`,
+`reassign_subject`, `remove_member`, `transactions_for_object`, `transactions_for_subject`, `transactions_for_wallet`,
+`transfer`, `unfulfill`. The types, definitions,
 errors, `Store` and `window_start` are re-exported, the same objects as in `allowances`.
 
 The store passed must never suspend; a call that suspends raises `StoreSuspendedError`.

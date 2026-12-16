@@ -70,12 +70,15 @@ effective_balance = synchronous(_engine.effective_balance)
 find_unattached_fulfillment_records = synchronous(_engine.find_unattached_fulfillment_records)
 fulfill = synchronous(_engine.fulfill)
 groups_of = synchronous(_engine.groups_of)
+is_reversed = synchronous(_engine.is_reversed)
 open_wallet = synchronous(_engine.open_wallet)
 peek = synchronous(_engine.peek)
 plan_switch = synchronous(_engine.plan_switch)
 reassign_subject = synchronous(_engine.reassign_subject)
 remove_member = synchronous(_engine.remove_member)
 transactions_for_object = synchronous(_engine.transactions_for_object)
+transactions_for_subject = synchronous(_engine.transactions_for_subject)
+transactions_for_wallet = synchronous(_engine.transactions_for_wallet)
 transfer = synchronous(_engine.transfer)
 unfulfill = synchronous(_engine.unfulfill)
 
@@ -123,12 +126,15 @@ __all__ = [
     "find_unattached_fulfillment_records",
     "fulfill",
     "groups_of",
+    "is_reversed",
     "open_wallet",
     "peek",
     "plan_switch",
     "reassign_subject",
     "remove_member",
     "transactions_for_object",
+    "transactions_for_subject",
+    "transactions_for_wallet",
     "transfer",
     "unfulfill",
     "unit_of_work",
