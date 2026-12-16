@@ -22,6 +22,7 @@ from allowances.definitions import (
     FeatureSection,
 )
 from allowances.engine import (
+    acquire_wallet,
     add_member,
     adjust_wallet,
     archive_expired_wallets,
@@ -105,6 +106,7 @@ __all__ = [
     "WalletNotFoundError",
     "WalletSpec",
     "WalletType",
+    "acquire_wallet",
     "add_member",
     "archive_expired_wallets",
     "adjust_wallet",

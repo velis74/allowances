@@ -6,6 +6,7 @@ after use, and transfers between wallets. All three use these functions:
 | | |
 | --- | --- |
 | `open_wallet(subject, spec, source=...)` | Opens one wallet outside a plan switch. Any `source` other than `"plan"` keeps it out of every `plan_switch`. |
+| `acquire_wallet(subject, spec, source=...)` | Returns the subject's wallet of that type, currency and `source`, and opens it on first use. Concurrent calls return one wallet. |
 | `credit(wallet, amount, obj=..., guid=..., metadata=...)` | Adds to a wallet's balance as a `grant` ledger entry, attached to whatever paid for it. |
 | `transfer(from_wallet, to_wallet, amount, metadata=...)` | Moves an amount between two wallets of the same currency, as a pair of `transfer` ledger entries. |
 | `close_wallet(wallet)` | Ends a wallet now, without a ledger entry. |

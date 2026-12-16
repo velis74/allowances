@@ -183,6 +183,9 @@ REPEATABLE READ or SERIALIZABLE the row the first created is not visible to the 
 also resolved by a retry. On SQLite, which has no `FOR UPDATE`, the `IMMEDIATE` write lock serialises
 them and no row is used.
 
+`lock_subject` locks one `AllowancesLock` row per subject (`"subject:<type>:<id>"`) the same way, created on its first
+use, so two concurrent `acquire_wallet` calls for one subject cannot both find no wallet and open one each.
+
 ## SQLite
 
 Supported. Under concurrent `fulfill` calls against one wallet the balance is granted once, as on PostgreSQL

@@ -24,6 +24,7 @@ def get_store(store: Store | None = None) -> Store:
     return default_sync_store(store)
 
 
+acquire_wallet = synchronous(_shortcuts.acquire_wallet, __name__)
 add_member = synchronous(_shortcuts.add_member, __name__)
 adjust_wallet = synchronous(_shortcuts.adjust_wallet, __name__)
 archive_expired_wallets = synchronous(_shortcuts.archive_expired_wallets, __name__)
@@ -46,6 +47,7 @@ transfer = synchronous(_shortcuts.transfer, __name__)
 unfulfill = synchronous(_shortcuts.unfulfill, __name__)
 
 __all__ = [
+    "acquire_wallet",
     "add_member",
     "adjust_wallet",
     "archive_expired_wallets",

@@ -207,6 +207,14 @@ async def open_wallet(
     )
 
 
+async def acquire_wallet(subject, spec: WalletSpec, *, source: str, store: Store | None = None) -> Wallet:
+    """
+    The oldest wallet of ``subject`` valid now with the type and currency of ``spec`` and with ``source``, or one opened
+    from ``spec``; see :func:`allowances.engine.acquire_wallet`.
+    """
+    return await engine.acquire_wallet(get_store(store), subject_ref(subject), spec, source=source)
+
+
 async def plan_switch(
     subjects: dict,
     open_wallets: Sequence[WalletSpec],

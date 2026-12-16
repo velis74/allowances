@@ -79,6 +79,17 @@ inside a unit of work, after `lock_memberships`, its own cycle check and `lock_w
 `subject_wallet_ids` returned, with `old != new`. With `consolidate=True` the engine also locks the wallets of `new`
 and, before the call, settles and archives the consolidated wallets of `old` through the port's own methods.
 
+```python
+    async def lock_subject(self, *, subject) -> None: ...
+```
+
+Serialise operations on `subject` until the unit of work ends: a second unit of work that locks the same subject waits,
+one that locks another subject does not. [`acquire_wallet`](/api/core#acquire-wallet) calls it before it looks the
+subject's wallet up, and `reassign_subject` for both subjects after `lock_memberships`, in ascending `str(subject)`;
+neither has locked a wallet yet. On a relational store this is a row lock on a row per subject (the bundled stores lock
+an `AllowancesLock` row) or an advisory lock. Without it `acquire_wallet` takes `lock_memberships()` instead, which
+serialises every `acquire_wallet` and membership change of the store; nothing else changes.
+
 ## Execution
 
 Every method except `unit_of_work` is a coroutine function (`async def`). `unit_of_work()` returns an asynchronous

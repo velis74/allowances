@@ -43,9 +43,7 @@ from allowances_adorm.models.allowances import (
     Wallet,
     WalletArchive,
 )
-
-#: Name of the ``AllowancesLock`` row that serialises membership changes.
-MEMBERSHIP_LOCK_NAME = "membership"
+from allowances_django.locks import MEMBERSHIP_LOCK_NAME, subject_lock_name
 
 _NO_KEY_LOCK = "clause.select_for_update.no_key"
 
@@ -602,27 +600,35 @@ class AdormStore:
         )
         return [pk async for pk in rows]
 
-    async def _membership_lock_rows(self) -> list[str]:
-        rows = self._m(AllowancesLock).filter(name=MEMBERSHIP_LOCK_NAME).select_for_update()
-        return [name async for name in rows.values_list("name", flat=True)]
+    async def _locked_rows(self, name: str) -> list[str]:
+        rows = self._m(AllowancesLock).filter(name=name).select_for_update()
+        return [found async for found in rows.values_list("name", flat=True)]
 
-    async def lock_memberships(self) -> None:
+    async def _lock_row(self, name: str) -> None:
         """
-        Lock the ``AllowancesLock`` row ``"membership"`` with ``SELECT ... FOR UPDATE`` until the unit of work
-        ends. On SQLite the transaction holds the database's write lock from ``BEGIN IMMEDIATE`` on.
+        Lock the ``AllowancesLock`` row ``name`` with ``SELECT ... FOR UPDATE`` until the unit of work ends. On SQLite
+        the transaction holds the database's write lock from ``BEGIN IMMEDIATE`` on.
 
         A missing row is created in a savepoint of the unit of work. When a concurrent unit of work created it and
         the isolation level hides it (REPEATABLE READ, SERIALIZABLE), :class:`adorm.OperationalError` is raised; a
         retry succeeds.
         """
-        if await self._membership_lock_rows():
+        if await self._locked_rows(name):
             return
         try:
             async with self.session().atomic():
-                await self._m(AllowancesLock).create(name=MEMBERSHIP_LOCK_NAME)
+                await self._m(AllowancesLock).create(name=name)
         except adorm.IntegrityError:
             # Created by a concurrent unit of work: wait for its lock.
-            if not await self._membership_lock_rows():
+            if not await self._locked_rows(name):
                 raise adorm.OperationalError(
-                    f"AllowancesLock row {MEMBERSHIP_LOCK_NAME!r} exists but is not visible in this transaction; retry."
+                    f"AllowancesLock row {name!r} exists but is not visible in this transaction; retry."
                 ) from None
+
+    async def lock_memberships(self) -> None:
+        """Lock the ``AllowancesLock`` row ``"membership"`` with :meth:`_lock_row`."""
+        await self._lock_row(MEMBERSHIP_LOCK_NAME)
+
+    async def lock_subject(self, *, subject: SubjectRef) -> None:
+        """Lock the ``AllowancesLock`` row :func:`subject_lock_name` of ``subject`` with :meth:`_lock_row`."""
+        await self._lock_row(subject_lock_name(subject))

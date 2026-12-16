@@ -1,7 +1,7 @@
 """
 The fulfilment engine: ``peek``, ``fulfill``, ``attach``, ``unfulfill``, ``credit``, ``transfer``,
-``open_wallet``, ``adjust_wallet``, ``close_wallet``, ``consumed``, ``effective_balance``, ``plan_switch``,
-``cancel_scheduled_switch``, ``effective_allowances``, ``archive_expired_wallets``,
+``open_wallet``, ``acquire_wallet``, ``adjust_wallet``, ``close_wallet``, ``consumed``, ``effective_balance``,
+``plan_switch``, ``cancel_scheduled_switch``, ``effective_allowances``, ``archive_expired_wallets``,
 ``find_unattached_fulfillment_records``, ``transactions_for_object``, the membership functions
 ``add_member``, ``remove_member`` and ``groups_of``, and ``reassign_subject``.
 
@@ -852,6 +852,38 @@ async def open_wallet(
         return await _open(store, subject, spec, source, effective_date or utcnow())
 
 
+async def _lock_subjects(store: Store, subjects: Iterable[SubjectRef]) -> None:
+    """
+    Lock ``subjects`` with the store's optional ``lock_subject``, in ascending ``str(subject)``; without it, take the
+    membership lock, which serialises every caller.
+    """
+    lock = getattr(store, "lock_subject", None)
+    if lock is None:
+        await store.lock_memberships()
+        return
+    for subject in sorted(set(subjects), key=str):
+        await lock(subject=subject)
+
+
+async def acquire_wallet(store: Store, subject: SubjectRef, spec: WalletSpec, *, source: str) -> Wallet:
+    """
+    The oldest wallet of ``subject`` valid now with the type and currency of ``spec`` and with ``source``; when there
+    is none, a wallet opened from ``spec``, valid from now.
+
+    Concurrent calls for one subject are serialised by the store's ``lock_subject`` (without it, by the membership
+    lock), so they return the same wallet. The returned wallet is not locked.
+    """
+    async with store.unit_of_work():
+        await _lock_subjects(store, [subject])
+        # Read after the lock: a wallet a call before this one opened is valid from that call's time.
+        at = utcnow()
+        found = await store.find_wallets(
+            subjects=[subject], wallet_types=[spec.wallet_type], currencies=[spec.currency], at=at
+        )
+        wallet = next((w for w in found if w.source == source), None)
+        return wallet if wallet is not None else await _open(store, subject, spec, source, at)
+
+
 def _keepable(wallet: Wallet, spec: WalletSpec) -> bool:
     return (
         wallet.allotment is not None
@@ -1400,9 +1432,10 @@ async def reassign_subject(
     reassign = getattr(store, "reassign_subject", None)
     if wallet_ids is None or reassign is None:
         raise UnsupportedOperationError(f"{type(store).__name__} does not implement reassign_subject")
-    at = utcnow()
     async with store.unit_of_work():
         await store.lock_memberships()
+        if getattr(store, "lock_subject", None) is not None:
+            await _lock_subjects(store, [old, new])
         if await _merge_forms_cycle(store, old, new):
             raise MembershipCycleError(f"{old} cannot be merged into {new}: their memberships would form a cycle")
         ids = await wallet_ids(subject=old, actors=actors)
@@ -1410,5 +1443,5 @@ async def reassign_subject(
             ids = [*ids, *await wallet_ids(subject=new, actors=False)]
         locked = await _lock(store, ids)
         if consolidate:
-            await _consolidate(store, old, new, locked, at)
+            await _consolidate(store, old, new, locked, utcnow())
         await reassign(old=old, new=new, actors=actors)

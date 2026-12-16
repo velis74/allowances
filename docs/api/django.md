@@ -18,7 +18,7 @@ the same functions as plain functions.
 ```python
 from allowances_django.shortcuts import (
     peek, fulfill, attach, unfulfill, plan_switch, cancel_scheduled_switch,
-    open_wallet, credit, transfer, adjust_wallet, close_wallet, consumed,
+    open_wallet, acquire_wallet, credit, transfer, adjust_wallet, close_wallet, consumed,
     archive_expired_wallets, find_unattached_fulfillment_records, transactions_for_object,
     add_member, remove_member, groups_of, effective_allowances, reassign_subject,
 )
@@ -33,6 +33,7 @@ async def unfulfill(guid, *, at=None, actor=None, store=None)
 async def plan_switch(subjects, open_wallets, effective_date=None, *, store=None)
 async def cancel_scheduled_switch(subjects, *, store=None)
 async def open_wallet(subject, spec, *, source, effective_date=None, store=None)
+async def acquire_wallet(subject, spec, *, source, store=None) -> Wallet
 async def credit(wallet, amount, *, guid=None, obj=None, actor=None, metadata=None, at=None,
                  store=None)
 async def transfer(from_wallet, to_wallet, amount, *, guid=None, obj=None, actor=None,
@@ -133,7 +134,9 @@ async def live_wallet_ids(*, subject, wallet_type, currency, at) -> list
 `lock_wallets` is `select_for_update()` ordered by `id` where the database has it. `lock_memberships` locks the
 `AllowancesLock` row `MEMBERSHIP_LOCK_NAME` (`"membership"`) with `select_for_update()`. A missing row is created in
 the current transaction; when a concurrent transaction created it and the isolation level hides it (REPEATABLE READ,
-SERIALIZABLE), `lock_memberships` raises `django.db.OperationalError` and a retry succeeds. See
+SERIALIZABLE), `lock_memberships` raises `django.db.OperationalError` and a retry succeeds. `lock_subject` locks the
+row `subject_lock_name(subject)` (`allowances_django.locks`: `"subject:<type>:<id>"`, or `"subject:"` and a SHA-256
+when that is longer than the column) the same way; the adorm store locks the same rows. See
 [Concurrency](/backends/django#concurrency).
 
 Row-to-value converters, for reports written against the models (`allowances_django.store`, also
@@ -292,7 +295,9 @@ archival. `TransactionArchive` keeps `actor_type`, `actor_id` and `metadata`.
 ### `AllowancesLock`
 
 `name` (primary key). A row that the stores lock with `select_for_update()` to serialise one kind of change; the row
-`"membership"` serialises membership changes. The store creates a missing row. It holds no data.
+`"membership"` serialises membership changes, a row `"subject:..."` the calls of `acquire_wallet` and `reassign_subject`
+for one subject. The store creates a missing row, so the table has a row for every subject those functions locked. It
+holds no data.
 
 ## Settings
 

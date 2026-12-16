@@ -116,6 +116,23 @@ Open one wallet, valid from `effective_date` (default now). `source` is stored o
 `"plan"` is never closed or adjusted by `plan_switch`. A spec with `on_switch` `ADJUST` or `TOP_UP` records its balance
 as the wallet's `allotment`.
 
+### `acquire_wallet`
+
+```python
+async def acquire_wallet(store, subject: SubjectRef, spec: WalletSpec, *, source: str) -> Wallet
+```
+
+The wallet of `subject` for one purpose, opened on first use: the oldest live wallet of `subject` valid now (by
+`(created_at, id)`) with the `wallet_type` and `currency` of `spec` and with `source`. When there is none, a wallet is
+opened from `spec`, valid from now, as by `open_wallet`. The other fields of `spec` (balance, `overdraft_limit`,
+`reset_config`, `valid_until`) apply only to an opened wallet. The returned wallet is not locked.
+
+Runs in a unit of work, also inside the caller's. It first locks `subject` with the store's optional `lock_subject`, so
+concurrent calls for one subject run one after another and return the same wallet; a store without `lock_subject`
+takes the membership lock instead (`Store.lock_memberships()`), which serialises them with every other such call and
+every membership change. In a unit of work that locks wallets, call it before locking them (see [Lock
+order](#lock-order)).
+
 ### `credit`
 
 ```python
@@ -324,7 +341,9 @@ Locks nothing and writes nothing; like `peek`, it reserves nothing.
 `fulfill`, `unfulfill`, `transfer`, `close_wallet`, `plan_switch`, `cancel_scheduled_switch`,
 `archive_expired_wallets` and `reassign_subject` lock every wallet they use in one `Store.lock_wallets` call, which
 takes the locks in ascending wallet id, before reading the balances they rely on, and lock no further wallet
-afterwards. `credit` and `adjust_wallet` lock their one wallet with `get_wallet(..., lock=True)`. A fulfilment record
+afterwards. `credit` and `adjust_wallet` lock their one wallet with `get_wallet(..., lock=True)`. `acquire_wallet` and
+`reassign_subject` lock subjects (`lock_subject`, in ascending `str(subject)`) before any wallet, and `reassign_subject`
+takes the membership lock before them; `acquire_wallet` takes no other lock. A fulfilment record
 is locked before its wallets. `reassign_subject` takes the membership lock before its wallets; no operation takes the
 membership lock after a wallet. `attach` and `reassign_subject` lock the ledger entries they change in ascending id,
 after any wallet they lock; no operation locks a wallet after a ledger entry.
@@ -465,11 +484,13 @@ wallet ids, and [Writing a backend](/backends/writing-a-backend) for the full me
 `unit_of_work` is a coroutine function; `unit_of_work()` returns an asynchronous context manager
 (`async with store.unit_of_work():`). A store whose methods never suspend also serves `allowances.sync`.
 
-`transactions_for_object(*, obj)`, `subject_wallet_ids(*, subject, actors)` and `reassign_subject(*, old, new, actors)` are
-optional store methods, not members of the protocol, so `isinstance(store, Store)` does not depend on them. Without
-`transactions_for_object`, the engine function [`transactions_for_object`](#transactions-for-object) raises
-`UnsupportedOperationError`; without either of the other two, [`reassign_subject`](#reassign-subject) does. Every other
-function works. All stores shipped with the library implement them.
+`transactions_for_object(*, obj)`, `subject_wallet_ids(*, subject, actors)`, `reassign_subject(*, old, new, actors)`
+and `lock_subject(*, subject)` are optional store methods, not members of the protocol, so `isinstance(store, Store)`
+does not depend on them. Without `transactions_for_object`, the engine function
+[`transactions_for_object`](#transactions-for-object) raises `UnsupportedOperationError`; without `subject_wallet_ids`
+or `reassign_subject`, [`reassign_subject`](#reassign-subject) does. Without `lock_subject`,
+[`acquire_wallet`](#acquire-wallet) serialises through the membership lock. Every other function works. All stores
+shipped with the library implement them.
 
 ## `allowances.sync`
 

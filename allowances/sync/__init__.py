@@ -57,6 +57,7 @@ from allowances.types import (
 from allowances.windows import window_start
 
 add_member = synchronous(_engine.add_member)
+acquire_wallet = synchronous(_engine.acquire_wallet)
 adjust_wallet = synchronous(_engine.adjust_wallet)
 archive_expired_wallets = synchronous(_engine.archive_expired_wallets)
 attach = synchronous(_engine.attach)
@@ -108,6 +109,7 @@ __all__ = [
     "WalletNotFoundError",
     "WalletSpec",
     "WalletType",
+    "acquire_wallet",
     "add_member",
     "adjust_wallet",
     "archive_expired_wallets",

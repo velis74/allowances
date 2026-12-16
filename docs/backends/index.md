@@ -43,7 +43,8 @@ simultaneous calls can each read the same balance and each spend it, or two addi
 cycle. A backend that cannot lock states so in its documentation.
 
 **Lock order.** An engine operation locks all the wallets it uses in one `lock_wallets` call, before reading the
-balances it relies on, and locks no further wallet afterwards; a fulfilment record is locked before its wallets.
+balances it relies on, and locks no further wallet afterwards; a fulfilment record and a subject (`lock_subject`) are
+locked before the wallets.
 `lock_wallets` takes its locks in ascending wallet id, so two operations never wait for each other in a cycle. Wallet
 ids of one store must therefore be mutually comparable: integers, or strings, but not a mix.
 

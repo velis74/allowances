@@ -86,6 +86,7 @@ def _twin(name: str):
     return call
 
 
+acquire_wallet = _twin("acquire_wallet")
 add_member = _twin("add_member")
 adjust_wallet = _twin("adjust_wallet")
 archive_expired_wallets = _twin("archive_expired_wallets")

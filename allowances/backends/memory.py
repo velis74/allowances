@@ -311,6 +311,9 @@ class MemoryStore:
     async def lock_memberships(self) -> None:
         """A no-op: ``unit_of_work`` already holds the store-wide lock."""
 
+    async def lock_subject(self, *, subject: SubjectRef) -> None:
+        """A no-op: ``unit_of_work`` already holds the store-wide lock."""
+
     # -- merging subjects ------------------------------------------------------------------------
 
     async def subject_wallet_ids(self, *, subject: SubjectRef, actors: bool) -> list[object]:

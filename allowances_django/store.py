@@ -221,5 +221,6 @@ class DjangoStore:
     remove_membership = _on_thread(DjangoQueries.remove_membership)
     memberships_of = _on_thread(DjangoQueries.memberships_of)
     lock_memberships = _on_thread(DjangoQueries.lock_memberships)
+    lock_subject = _on_thread(DjangoQueries.lock_subject)
     resolve = _on_thread(DjangoQueries.resolve)
     live_wallet_ids = _on_thread(DjangoQueries.live_wallet_ids)

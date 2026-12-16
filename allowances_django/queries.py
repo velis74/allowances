@@ -28,6 +28,7 @@ from allowances.types import (
     Wallet as CoreWallet,
     WalletType,
 )
+from allowances_django.locks import MEMBERSHIP_LOCK_NAME, subject_lock_name
 from allowances_django.models import (
     AllowancesLock,
     FulfillmentRecord,
@@ -39,9 +40,6 @@ from allowances_django.models import (
     WalletArchive,
 )
 from allowances_django.subjects import resolve
-
-#: Name of the :class:`~allowances_django.models.AllowancesLock` row that serialises membership changes.
-MEMBERSHIP_LOCK_NAME = "membership"
 
 
 def _validity_q(at: datetime) -> Q:
@@ -470,30 +468,37 @@ class DjangoQueries:
         rows = self._qs(Membership).filter(query).order_by("created_at", "id")
         return [(SubjectRef(row.member_type, row.member_id), SubjectRef(row.group_type, row.group_id)) for row in rows]
 
-    def lock_memberships(self) -> None:
+    def _lock_row(self, name: str) -> None:
         """
-        Lock the ``AllowancesLock`` row ``"membership"`` with ``SELECT ... FOR UPDATE`` until the unit of
-        work ends. On SQLite, IMMEDIATE transactions serialise writers and no row is locked. No advisory
-        lock: it exists only on PostgreSQL.
+        Lock the ``AllowancesLock`` row ``name`` with ``SELECT ... FOR UPDATE`` until the unit of work ends; a missing
+        row is created in the unit of work and locked. On SQLite, IMMEDIATE transactions serialise writers and no row
+        is locked. No advisory lock: it exists only on PostgreSQL.
 
-        Migration 0004 creates the row; a missing row (for example after the table was flushed) is created
-        in the unit of work. When a concurrent unit of work created it and the isolation level hides it
-        (REPEATABLE READ, SERIALIZABLE), :class:`~django.db.OperationalError` is raised; a retry succeeds.
+        When a concurrent unit of work created the row and the isolation level hides it (REPEATABLE READ,
+        SERIALIZABLE), :class:`~django.db.OperationalError` is raised; a retry succeeds.
         """
-        rows = self._qs(AllowancesLock).filter(name=MEMBERSHIP_LOCK_NAME)
+        rows = self._qs(AllowancesLock).filter(name=name)
         if not connections[rows.db].features.has_select_for_update:
             return
         if list(rows.select_for_update().values_list("pk", flat=True)):
             return
         try:
             with db_transaction.atomic(using=rows.db):
-                self._qs(AllowancesLock).create(name=MEMBERSHIP_LOCK_NAME)
+                self._qs(AllowancesLock).create(name=name)
         except IntegrityError:
             # Created by a concurrent unit of work: wait for its lock.
             if not list(rows.select_for_update().values_list("pk", flat=True)):
                 raise OperationalError(
-                    f"AllowancesLock row {MEMBERSHIP_LOCK_NAME!r} exists but is not visible in this transaction; retry."
+                    f"AllowancesLock row {name!r} exists but is not visible in this transaction; retry."
                 ) from None
+
+    def lock_memberships(self) -> None:
+        """Lock the ``AllowancesLock`` row ``"membership"`` (created by migration 0004) with :meth:`_lock_row`."""
+        self._lock_row(MEMBERSHIP_LOCK_NAME)
+
+    def lock_subject(self, *, subject: SubjectRef) -> None:
+        """Lock the ``AllowancesLock`` row :func:`subject_lock_name` of ``subject`` with :meth:`_lock_row`."""
+        self._lock_row(subject_lock_name(subject))
 
     # -- merging subjects ------------------------------------------------------------------------
 

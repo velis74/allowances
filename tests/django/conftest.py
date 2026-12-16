@@ -23,6 +23,7 @@ import allowances.sync
 from allowances.sync import driver
 
 SHORTCUTS = [
+    "acquire_wallet",
     "add_member",
     "adjust_wallet",
     "archive_expired_wallets",
