@@ -263,6 +263,11 @@ class MemoryStore:
         found = [t for t in self._transactions.values() if t.record_guid == record_guid]
         return self._read(found)
 
+    async def has_unreversed_archived_entries(self, *, record_guid: uuid.UUID) -> bool:
+        archived = [t for t in self.archived_transactions if t.record_guid == record_guid]
+        reversed_ids = {t.storno_of_id for t in archived if t.storno_of_id is not None}
+        return any(t.kind != TransactionKind.STORNO and t.id not in reversed_ids for t in archived)
+
     async def transactions_for_object(self, *, obj: ObjectRef) -> list[Transaction]:
         found = [t for t in self._transactions.values() if t.obj == obj]
         return self._read(found)

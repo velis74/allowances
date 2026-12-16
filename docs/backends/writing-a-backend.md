@@ -69,6 +69,14 @@ and serves every engine function except [`transactions_for_object`](/api/core#tr
 `transactions_for_record`.
 
 ```python
+    async def has_unreversed_archived_entries(self, *, record_guid) -> bool: ...
+```
+
+Whether an archived transaction of the record `record_guid` is neither a storno nor reversed by an archived storno
+(a storno is archived with the wallet of the entry it reverses). [`is_reversed`](/api/core#is-reversed) needs it and
+raises `UnsupportedOperationError` without it.
+
+```python
     async def subject_wallet_ids(self, *, subject, actors: bool) -> list[object]: ...
     async def reassign_subject(self, *, old, new, actors: bool) -> None: ...
 ```

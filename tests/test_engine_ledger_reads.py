@@ -20,6 +20,7 @@ from tests.api import (
     credit,
     fulfill,
     is_reversed,
+    reassign_subject,
     transactions_for_subject,
     transactions_for_wallet,
     transfer,
@@ -148,11 +149,33 @@ async def test_a_record_is_reversed_once_every_entry_has_its_storno(store, alice
     assert await is_reversed(store, guid) is False
 
 
-async def test_a_record_without_live_entries_counts_as_reversed(store, alice, provider):
+async def test_an_unreversed_entry_of_an_archived_wallet_keeps_its_record_unreversed(store, alice, bob, provider):
     await open_wallet(store, alice, balance="3")
     drained = await fulfill(store, "send_email", 3, {"device": alice}, provider)
+    await open_wallet(store, bob, balance="10", source="credits")
+    await open_wallet(store, alice, balance="10", source="credits")
+    consolidated = await fulfill(store, "send_email", 4, {"device": alice}, provider)
+    await reassign_subject(store, alice, bob, consolidate=True)
 
-    assert await is_reversed(store, drained.guid) is True
+    assert await transactions_for_subject(store, alice) == []
+    assert await is_reversed(store, drained.guid) is False
+    assert await is_reversed(store, consolidated.guid) is False
+
+
+async def test_a_reversal_counts_after_its_wallet_is_archived(store, alice, provider):
+    now = utcnow()
+    await open_wallet(store, alice, balance="10", valid_until=now + timedelta(days=1))
+    spent = await fulfill(store, "send_email", 3, {"device": alice}, provider, at=now)
+    await unfulfill(store, spent.guid, at=now)
+    assert await archive_expired_wallets(store, at=now + timedelta(days=2)) == 1
+
+    assert await is_reversed(store, spent.guid) is True
+
+
+async def test_a_record_without_entries_counts_as_reversed(store):
+    record = await store.get_or_create_record()
+
+    assert await is_reversed(store, record.guid) is True
 
 
 async def test_an_unknown_record_raises_record_not_found(store):
@@ -172,23 +195,33 @@ async def test_a_locked_check_lets_the_caller_reverse_in_the_same_unit_of_work(s
     assert (await store.get_wallet(wallet.id)).balance == Decimal("10")
 
 
-class _StoreWithoutSubjectWallets:
-    """A store that implements every method of the port but the optional ``subject_wallet_ids``."""
+class _StoreWithout:
+    """A store that implements every method of the port but the optional ``missing``."""
 
-    def __init__(self, store):
+    def __init__(self, store, missing):
         self._store = store
+        self._missing = missing
 
     def __getattr__(self, name):
-        if name == "subject_wallet_ids":
+        if name == self._missing:
             raise AttributeError(name)
         return getattr(self._store, name)
 
 
 async def test_a_store_without_subject_wallet_ids_raises_unsupported_operation(alice):
     with pytest.raises(UnsupportedOperationError):
-        await allowances.transactions_for_subject(_StoreWithoutSubjectWallets(MemoryStore()), alice)
+        await allowances.transactions_for_subject(_StoreWithout(MemoryStore(), "subject_wallet_ids"), alice)
 
 
 def test_a_store_without_subject_wallet_ids_raises_unsupported_operation_through_the_sync_api(alice):
     with pytest.raises(UnsupportedOperationError):
-        allowances.sync.transactions_for_subject(_StoreWithoutSubjectWallets(MemoryStore()), alice)
+        allowances.sync.transactions_for_subject(_StoreWithout(MemoryStore(), "subject_wallet_ids"), alice)
+
+
+async def test_is_reversed_on_a_store_without_archived_reads_raises_unsupported_operation(alice, provider):
+    store = MemoryStore()
+    await open_wallet(store, alice, balance="10")
+    spent = await fulfill(store, "send_email", 3, {"device": alice}, provider)
+
+    with pytest.raises(UnsupportedOperationError):
+        await allowances.is_reversed(_StoreWithout(store, "has_unreversed_archived_entries"), spent.guid)

@@ -210,6 +210,7 @@ class DjangoStore:
     create_transaction = _on_thread(DjangoQueries.create_transaction)
     transactions_for_record = _on_thread(DjangoQueries.transactions_for_record)
     transactions_for_object = _on_thread(DjangoQueries.transactions_for_object)
+    has_unreversed_archived_entries = _on_thread(DjangoQueries.has_unreversed_archived_entries)
     subject_wallet_ids = _on_thread(DjangoQueries.subject_wallet_ids)
     reassign_subject = _on_thread(DjangoQueries.reassign_subject)
     attach_object = _on_thread(DjangoQueries.attach_object)

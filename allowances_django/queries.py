@@ -16,7 +16,7 @@ from typing import Sequence
 
 from django.core.exceptions import ValidationError
 from django.db import connections, IntegrityError, OperationalError, transaction as db_transaction
-from django.db.models import OuterRef, Q, Subquery, Sum
+from django.db.models import Exists, OuterRef, Q, Subquery, Sum
 
 from allowances.types import (
     FulfillmentRecord as CoreRecord,
@@ -390,6 +390,19 @@ class DjangoQueries:
         if lock:
             qs = _locked(qs)
         return [to_transaction(row, record_guid=record_guid) for row in qs]
+
+    def has_unreversed_archived_entries(self, *, record_guid: uuid.UUID) -> bool:
+        record_id = self._record_id(record_guid)
+        if record_id is None:
+            return False
+        stornos = TransactionArchive.objects.filter(storno_of=OuterRef("pk"))
+        return (
+            self._qs(TransactionArchive)
+            .filter(record_id=record_id)
+            .exclude(kind=str(TransactionKind.STORNO))
+            .exclude(Exists(stornos))
+            .exists()
+        )
 
     def transactions_for_object(self, *, obj: ObjectRef) -> list[CoreTransaction]:
         qs = (

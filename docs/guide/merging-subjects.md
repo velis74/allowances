@@ -63,8 +63,10 @@ settled like consumable ones.
 
 The settled wallets are archived, so an operation recorded on them before the merge behaves as on any archived wallet:
 `unfulfill` of an earlier fulfilment skips its entries and returns nothing, `unfulfill` of an earlier transfer out of it
-raises `WalletNotFoundError`, and `credit` or `transfer` with its id raises `WalletNotFoundError`. Settle or reverse
-pending fulfilments before a consolidating merge. The default, `consolidate=False`, keeps every wallet and writes no
+raises `WalletNotFoundError`, and `credit` or `transfer` with its id raises `WalletNotFoundError`. `is_reversed` of an
+earlier fulfilment that was not reversed before the merge stays `False`, and of one reversed before it stays `True`
+(see [Reading the ledger](/guide/reversals#reading-the-ledger)). Settle or reverse pending fulfilments before a
+consolidating merge. The default, `consolidate=False`, keeps every wallet and writes no
 ledger entry.
 
 ## Operations made under the old subject

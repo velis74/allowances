@@ -20,7 +20,7 @@ from typing import AsyncIterator, Sequence
 
 import adorm
 
-from adorm import OuterRef, Q, Subquery, Sum
+from adorm import Exists, OuterRef, Q, Subquery, Sum
 from adorm.settings import profiles
 
 from allowances.types import (
@@ -432,6 +432,19 @@ class AdormStore:
         if lock:
             qs = qs.select_for_update()
         return [to_transaction(row, record_guid) async for row in qs]
+
+    async def has_unreversed_archived_entries(self, *, record_guid: uuid.UUID) -> bool:
+        record_id = await self._record_id(record_guid)
+        if record_id is None:
+            return False
+        stornos = TransactionArchive.objects.filter(storno_of_id=OuterRef("id"))
+        return await (
+            self._m(TransactionArchive)
+            .filter(record_id=record_id)
+            .exclude(kind=str(TransactionKind.STORNO))
+            .exclude(Exists(stornos))
+            .exists()
+        )
 
     async def transactions_for_object(self, *, obj: ObjectRef) -> list[CoreTransaction]:
         rows = [

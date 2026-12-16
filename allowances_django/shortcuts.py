@@ -137,7 +137,7 @@ async def transactions_for_subject(
 
 async def is_reversed(guid: uuid.UUID, *, lock: bool = False, store: Store | None = None) -> bool:
     """
-    Whether every live entry under ``guid`` is reversed; see :func:`allowances.engine.is_reversed`.
+    Whether every entry under ``guid``, live and archived, is reversed; see :func:`allowances.engine.is_reversed`.
     """
     return await engine.is_reversed(get_store(store), guid, lock=lock)
 

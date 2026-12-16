@@ -1330,19 +1330,28 @@ async def transactions_for_subject(
 
 async def is_reversed(store: Store, guid: uuid.UUID, *, lock: bool = False) -> bool:
     """
-    Whether every live entry of the fulfilment record ``guid`` is a storno or has one; ``True`` also for a record
-    without live entries, which :func:`unfulfill` leaves unchanged.
+    Whether every entry of the fulfilment record ``guid``, in live and archived storage, is a storno or has one;
+    ``True`` for a record without entries.
+
+    An entry of a wallet archived before its reversal never gets a storno (:func:`unfulfill` skips it), so its record
+    stays unreversed.
 
     ``lock=True`` locks the record as :func:`unfulfill` does, until the caller's unit of work ends, so a reversal or
     replacement decided on the answer is not raced by another one. Raises
-    :class:`~allowances.errors.RecordNotFoundError` for an unknown ``guid``.
+    :class:`~allowances.errors.RecordNotFoundError` for an unknown ``guid`` and
+    :class:`~allowances.errors.UnsupportedOperationError` when the store has no ``has_unreversed_archived_entries``.
     """
+    archived = getattr(store, "has_unreversed_archived_entries", None)
+    if archived is None:
+        raise UnsupportedOperationError(f"{type(store).__name__} does not implement has_unreversed_archived_entries")
     async with store.unit_of_work():
         if await store.get_record(guid, lock=lock) is None:
             raise RecordNotFoundError(f"No fulfillment record with guid {guid}")
         transactions = await store.transactions_for_record(record_guid=guid)
-    reversed_ids = {t.storno_of_id for t in transactions if t.storno_of_id is not None}
-    return all(t.kind == TransactionKind.STORNO or t.id in reversed_ids for t in transactions)
+        reversed_ids = {t.storno_of_id for t in transactions if t.storno_of_id is not None}
+        if not all(t.kind == TransactionKind.STORNO or t.id in reversed_ids for t in transactions):
+            return False
+        return not await archived(record_guid=guid)
 
 
 # -------------------------------------------------------------------------------------------------

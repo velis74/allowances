@@ -269,11 +269,15 @@ implement the optional `subject_wallet_ids` (see [Store](#store)).
 async def is_reversed(store, guid, *, lock=False) -> bool
 ```
 
-Whether every live entry of the fulfilment record `guid` is a storno or has one, as after `unfulfill(guid)`; `True` also
-for a record without live entries. An entry added under the guid after the reversal makes it `False` again.
+Whether every entry of the fulfilment record `guid`, live and archived, is a storno or has one, as after
+`unfulfill(guid)`; `True` for a record without entries. An entry added under the guid after the reversal makes it
+`False` again. Archiving a wallet does not change the answer, except that an entry of a wallet archived before its
+reversal (drained to zero by the fulfilment, expired, or consolidated by `reassign_subject`) never gets a storno:
+`unfulfill` skips it, and its record stays `False`.
 `lock=True` locks the record as `unfulfill` does, until the caller's unit of work ends, so a reversal or replacement
 decided on the answer within that unit of work does not race another one. Raises `RecordNotFoundError` for an unknown
-`guid`.
+`guid`, and `UnsupportedOperationError` when the store does not implement the optional
+`has_unreversed_archived_entries` (see [Store](#store)).
 
 ### `add_member`
 
@@ -533,10 +537,12 @@ wallet ids, and [Writing a backend](/backends/writing-a-backend) for the full me
 `unit_of_work` is a coroutine function; `unit_of_work()` returns an asynchronous context manager
 (`async with store.unit_of_work():`). A store whose methods never suspend also serves `allowances.sync`.
 
-`transactions_for_object(*, obj)`, `subject_wallet_ids(*, subject, actors)`, `reassign_subject(*, old, new, actors)`
-and `lock_subject(*, subject)` are optional store methods, not members of the protocol, so `isinstance(store, Store)`
+`transactions_for_object(*, obj)`, `has_unreversed_archived_entries(*, record_guid)`,
+`subject_wallet_ids(*, subject, actors)`, `reassign_subject(*, old, new, actors)` and `lock_subject(*, subject)` are
+optional store methods, not members of the protocol, so `isinstance(store, Store)`
 does not depend on them. Without `transactions_for_object`, the engine function
-[`transactions_for_object`](#transactions-for-object) raises `UnsupportedOperationError`; without `subject_wallet_ids`,
+[`transactions_for_object`](#transactions-for-object) raises `UnsupportedOperationError`; without
+`has_unreversed_archived_entries`, [`is_reversed`](#is-reversed) does; without `subject_wallet_ids`,
 [`transactions_for_subject`](#transactions-for-subject) does; without `subject_wallet_ids` or the store's
 `reassign_subject`, [`reassign_subject`](#reassign-subject) does. Without `lock_subject`,
 [`acquire_wallet`](#acquire-wallet) serialises through the membership lock. Every other function works. All stores

@@ -47,6 +47,10 @@ nothing: ``acquire_wallet`` takes ``lock_memberships`` instead.
     Every live transaction whose ``obj`` equals ``obj``, ordered by ``(created_at, id)``. Used by
     :func:`allowances.engine.transactions_for_object`.
 
+``async def has_unreversed_archived_entries(self, *, record_guid: uuid.UUID) -> bool``
+    Whether an archived transaction of the record ``record_guid`` is neither a storno nor reversed by an archived
+    storno. Used by :func:`allowances.engine.is_reversed`.
+
 ``async def subject_wallet_ids(self, *, subject: SubjectRef, actors: bool) -> list[object]``
     Ids of every live wallet of ``subject``, valid or not, and with ``actors`` also of every live wallet holding a
     transaction whose actor is ``subject``; ascending, each once. Used by :func:`allowances.engine.reassign_subject`,

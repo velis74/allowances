@@ -104,9 +104,9 @@ for leg in legs:
     print(leg.created_at, leg.amount, leg.actor, "reversed" if leg.reversed_by_id else "")
 ```
 
-`is_reversed(store, guid)` tells whether everything under a guid has been reversed. With `lock=True` inside the
-caller's unit of work it serialises with `unfulfill` of the same guid, so a settlement that replaces a reservation
-decides once:
+`is_reversed(store, guid)` tells whether every entry under a guid, live or archived, has been reversed. With `lock=True`
+inside the caller's unit of work it serialises with `unfulfill` of the same guid, so a settlement that replaces a
+reservation decides once:
 
 ```python
 async with store.unit_of_work():
@@ -114,6 +114,12 @@ async with store.unit_of_work():
         await unfulfill(store, guid)
         await fulfill(store, "send_sms", actual, subjects, provider, metadata=metadata)
 ```
+
+Archiving a wallet after the reversal does not change the answer. An entry of a wallet archived before it was reversed
+(the reservation drained the wallet to zero, the wallet expired, or a [consolidating
+merge](/guide/merging-subjects#consolidating-wallets) settled it) never gets a storno: `unfulfill` skips it, the amount
+is not returned, and `is_reversed` stays `False` for its guid. A settlement of such a reservation charges the actual
+use in addition to it, and a repeated settlement charges it again; settle reservations before a consolidating merge.
 
 ## Recovery sweep
 
