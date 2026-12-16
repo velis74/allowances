@@ -16,7 +16,7 @@ from typing import Sequence
 
 from django.core.exceptions import ValidationError
 from django.db import connections, IntegrityError, OperationalError, transaction as db_transaction
-from django.db.models import F, OuterRef, Q, Subquery, Sum
+from django.db.models import BooleanField, F, OuterRef, Q, Subquery, Sum, Value
 
 from allowances.types import (
     FulfillmentRecord as CoreRecord,
@@ -28,6 +28,7 @@ from allowances.types import (
     Wallet as CoreWallet,
     WalletType,
 )
+from allowances_django.ledger_rows import RECORD_COLUMNS, record_transactions
 from allowances_django.locks import MEMBERSHIP_LOCK_NAME, subject_lock_name
 from allowances_django.models import (
     AllowancesLock,
@@ -107,6 +108,25 @@ def to_wallet(row: Wallet) -> CoreWallet:
     )
 
 
+def archived_to_wallet(row: WalletArchive) -> CoreWallet:
+    """Archive row to value object, with the id the wallet had in live storage."""
+    return CoreWallet(
+        id=row.original_wallet_id,
+        subject=SubjectRef(row.subject_type, row.subject_id),
+        wallet_type=WalletType(row.wallet_type),
+        currency=row.currency,
+        balance=row.final_balance,
+        created_at=row.original_created_at,
+        valid_from=row.valid_from,
+        valid_until=row.valid_until,
+        overdraft_limit=row.overdraft_limit,
+        first_overdraft_at=row.first_overdraft_at,
+        reset_config=row.reset_config,
+        source=row.source,
+        allotment=row.allotment,
+    )
+
+
 def _with_reversed_by(qs):
     """``qs`` with ``reversed_by_id``, the id of the row's storno, read in the same query."""
     stornos = Transaction.objects.filter(storno_of=OuterRef("pk")).values("pk")[:1]
@@ -133,27 +153,6 @@ def to_transaction(row: Transaction, record_guid: uuid.UUID | None = None) -> Co
         actor=SubjectRef(row.actor_type, row.actor_id) if row.actor_type else None,
         metadata=row.metadata,
         reversed_by_id=getattr(row, "reversed_by_id", None),
-    )
-
-
-def archived_to_transaction(row: TransactionArchive, record_guid: uuid.UUID | None) -> CoreTransaction:
-    """
-    Archive row to value object, with the ids it had in live storage. ``reversed_by_id`` and ``storno_of_original_id``
-    come from annotations of the original ids.
-    """
-    return CoreTransaction(
-        id=row.original_transaction_id,
-        wallet_id=row.original_wallet_id,
-        kind=TransactionKind(row.kind),
-        amount=row.amount,
-        created_at=row.original_created_at,
-        record_guid=record_guid,
-        feature=row.feature,
-        storno_of_id=row.storno_of_original_id,
-        obj=ObjectRef(row.object_type, row.object_id) if row.object_type else None,
-        actor=SubjectRef(row.actor_type, row.actor_id) if row.actor_type else None,
-        metadata=row.metadata,
-        reversed_by_id=row.reversed_by_id,
     )
 
 
@@ -419,12 +418,13 @@ class DjangoQueries:
         qs = (
             self._qs(Wallet)
             .filter(
+                Q(reset_config__isnull=True) | Q(reset_config={}),
+                Q(scheduled__isnull=True) | Q(scheduled={}),
                 balance__lte=0,
-                reset_config__isnull=True,
                 overdraft_limit__isnull=True,
                 allotment__isnull=True,
-                scheduled__isnull=True,
             )
+            .exclude(source=PLAN_SOURCE)
             .annotate(last_entry_at=Subquery(newest))
             .filter(last_entry_at__lte=idle_since)
             .order_by("created_at", "id")
@@ -507,21 +507,26 @@ class DjangoQueries:
             qs = _locked(qs)
         return [to_transaction(row, record_guid=record_guid) for row in qs]
 
-    def archived_transactions_for_record(self, *, record_guid: uuid.UUID) -> list[CoreTransaction]:
+    def all_transactions_for_record(
+        self, *, record_guid: uuid.UUID
+    ) -> tuple[list[CoreTransaction], list[CoreTransaction]]:
         record_id = self._record_id(record_guid)
         if record_id is None:
-            return []
-        stornos = TransactionArchive.objects.filter(storno_of=OuterRef("pk")).values("original_transaction_id")[:1]
-        qs = (
+            return [], []
+        live = (
+            self._qs(Transaction)
+            .filter(record_id=record_id)
+            .annotate(row=F("id"), archived=Value(False, output_field=BooleanField()))
+            .values_list("id", "wallet_id", "created_at", *RECORD_COLUMNS)
+        )
+        archived = (
             self._qs(TransactionArchive)
             .filter(record_id=record_id)
-            .annotate(
-                reversed_by_id=Subquery(stornos),
-                storno_of_original_id=F("storno_of__original_transaction_id"),
-            )
-            .order_by("original_created_at", "original_transaction_id")
+            .annotate(row=F("id"), archived=Value(True, output_field=BooleanField()))
+            .values_list("original_transaction_id", "original_wallet_id", "original_created_at", *RECORD_COLUMNS)
         )
-        return [archived_to_transaction(row, record_guid) for row in qs]
+        # One statement: a transaction moved between the storages meanwhile is read in exactly one part.
+        return record_transactions(list(live.union(archived, all=True)), record_guid)
 
     def transactions_for_object(self, *, obj: ObjectRef) -> list[CoreTransaction]:
         qs = (
@@ -653,8 +658,22 @@ class DjangoQueries:
             ids.update(acted.values_list("wallet_id", flat=True).distinct())
         return sorted(ids)
 
+    def archived_wallet_ids(self, *, subject: SubjectRef, actors: bool) -> list[object]:
+        held = self._qs(WalletArchive).filter(subject_type=subject.type, subject_id=subject.id)
+        ids = set(held.values_list("original_wallet_id", flat=True))
+        if actors:
+            acted = self._qs(TransactionArchive).filter(actor_type=subject.type, actor_id=subject.id)
+            ids.update(acted.values_list("original_wallet_id", flat=True).distinct())
+        return sorted(ids)
+
+    def lock_archived_wallet(self, *, wallet_id: object) -> CoreWallet | None:
+        ids = _wallet_pks([wallet_id])
+        rows = list(_locked(self._qs(WalletArchive).filter(original_wallet_id__in=ids).order_by("id")))
+        return archived_to_wallet(rows[0]) if rows else None
+
     def reassign_subject(self, *, old: SubjectRef, new: SubjectRef, actors: bool) -> None:
-        for model in (Wallet, WalletArchive, LicenseModifier):
+        # Archive rows first: an update that waits for a concurrent restore_wallet then finds the restored live row.
+        for model in (WalletArchive, Wallet, LicenseModifier):
             self._qs(model).filter(subject_type=old.type, subject_id=old.id).update(
                 subject_type=new.type, subject_id=new.id
             )

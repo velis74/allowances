@@ -162,7 +162,7 @@ def test_shortcuts_open_credit_adjust_and_report_with_model_instances(dj, alice)
 
 @override_settings(ALLOWANCES=CONFIG)
 def test_the_archival_shortcut_keeps_a_drained_wallet_for_the_refund_window_of_the_settings(dj, alice):
-    dj.plan_switch({"device": alice}, [WalletSpec(WalletType.CONSUMABLE, "credits", Decimal("3"))])
+    dj.open_wallet(alice, WalletSpec(WalletType.CONSUMABLE, "credits", Decimal("3")), source="pack")
     dj.fulfill("send_email", 3, {"device": alice})
     later = timezone.now() + timedelta(days=10)
 

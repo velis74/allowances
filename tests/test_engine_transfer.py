@@ -195,7 +195,7 @@ async def test_unfulfill_of_a_transfer_whose_archived_target_spent_it_raises_and
 
 async def test_unfulfill_of_a_transfer_restores_its_drained_and_archived_source(store, alice, bob, provider):
     now = utcnow()
-    source = await seed_wallet(store, alice, balance="20")
+    source = await seed_wallet(store, alice, balance="20", source="pack")
     target = await seed_wallet(store, bob, balance="0")
     result = await transfer(store, source.id, target.id, "10", at=now)
     await fulfill(store, "send_email", 10, {"device": alice}, provider, at=now)

@@ -29,9 +29,9 @@ def store(db_store):
     return db_store
 
 
-async def wallet(store, subject=ALICE, balance="10", wallet_type=WalletType.CONSUMABLE):
+async def wallet(store, subject=ALICE, balance="10", wallet_type=WalletType.CONSUMABLE, source="pack"):
     return await store.create_wallet(
-        subject=subject, wallet_type=wallet_type, currency="credits", balance=Decimal(balance)
+        subject=subject, wallet_type=wallet_type, currency="credits", balance=Decimal(balance), source=source
     )
 
 

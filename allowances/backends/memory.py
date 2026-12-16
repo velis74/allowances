@@ -233,6 +233,7 @@ class MemoryStore:
             and w.overdraft_limit is None
             and w.allotment is None
             and not w.scheduled
+            and w.source != PLAN_SOURCE
             and w.id in newest
             and newest[w.id] <= idle_since
         ]
@@ -308,10 +309,13 @@ class MemoryStore:
         ]
         return self._read(found)
 
-    async def archived_transactions_for_record(self, *, record_guid: uuid.UUID) -> list[Transaction]:
+    async def all_transactions_for_record(
+        self, *, record_guid: uuid.UUID
+    ) -> tuple[list[Transaction], list[Transaction]]:
+        live = [t for t in self._transactions.values() if t.record_guid == record_guid and t.wallet_id in self._wallets]
         archived = [t for t in self.archived_transactions if t.record_guid == record_guid]
         reversed_by = {t.storno_of_id: t.id for t in self.archived_transactions if t.storno_of_id is not None}
-        return [
+        return self._read(live), [
             _detached(replace(t, reversed_by_id=reversed_by.get(t.id)))
             for t in sorted(archived, key=lambda t: self._sort_key("transaction", t))
         ]
@@ -382,6 +386,16 @@ class MemoryStore:
         if actors:
             ids |= {txn.wallet_id for txn in self._transactions.values() if txn.actor == subject}
         return sorted(ids)
+
+    async def archived_wallet_ids(self, *, subject: SubjectRef, actors: bool) -> list[object]:
+        ids = {wallet.id for wallet in self.archived_wallets if wallet.subject == subject}
+        if actors:
+            ids |= {txn.wallet_id for txn in self.archived_transactions if txn.actor == subject}
+        return sorted(ids)
+
+    async def lock_archived_wallet(self, *, wallet_id: object) -> Wallet | None:
+        """The archived wallet; the store-wide lock of ``unit_of_work`` already serialises its use."""
+        return next((w for w in self.archived_wallets if w.id == wallet_id), None)
 
     async def reassign_subject(self, *, old: SubjectRef, new: SubjectRef, actors: bool) -> None:
         def held(item):

@@ -7,16 +7,16 @@ import allowances
 
 from allowances.backends import MemoryStore
 from allowances.engine import DEFAULT_REFUND_WINDOW
-from allowances.types import WalletType
+from allowances.types import WalletSpec, WalletType
 from allowances.windows import utcnow
-from tests.api import archive_expired_wallets, credit, fulfill
+from tests.api import archive_expired_wallets, credit, effective_allowances, fulfill, plan_switch, unfulfill
 from tests.conftest import CREDITS, open_wallet, provider_with
 from tests.helpers import archived_transaction_amounts, archived_wallet_balance, archived_wallet_ids, StoreWithout
 
 
 async def test_a_drained_wallet_stays_live_until_the_refund_window_has_passed(store, alice, provider):
     now = utcnow()
-    wallet = await open_wallet(store, alice, balance="5")
+    wallet = await open_wallet(store, alice, balance="5", source="pack")
 
     await fulfill(store, "send_email", 5, {"device": alice}, provider, at=now)
 
@@ -31,7 +31,7 @@ async def test_a_drained_wallet_stays_live_until_the_refund_window_has_passed(st
 
 async def test_the_refund_window_counts_from_the_last_ledger_entry(store, alice, provider):
     now = utcnow()
-    wallet = await open_wallet(store, alice, balance="5")
+    wallet = await open_wallet(store, alice, balance="5", source="pack")
     await fulfill(store, "send_email", 2, {"device": alice}, provider, at=now)
     await fulfill(store, "send_email", 3, {"device": alice}, provider, at=now + timedelta(days=5))
 
@@ -42,7 +42,7 @@ async def test_the_refund_window_counts_from_the_last_ledger_entry(store, alice,
 
 async def test_a_drained_wallet_credited_again_is_not_archived(store, alice, provider):
     now = utcnow()
-    wallet = await open_wallet(store, alice, balance="5")
+    wallet = await open_wallet(store, alice, balance="5", source="pack")
     await fulfill(store, "send_email", 5, {"device": alice}, provider, at=now)
     await credit(store, wallet.id, "2", at=now)
 
@@ -51,7 +51,7 @@ async def test_a_drained_wallet_credited_again_is_not_archived(store, alice, pro
 
 
 async def test_an_empty_wallet_that_was_never_drawn_on_is_not_archived(store, alice):
-    wallet = await open_wallet(store, alice, balance="0")
+    wallet = await open_wallet(store, alice, balance="0", source="pack")
 
     assert await archive_expired_wallets(store, at=utcnow() + timedelta(days=365), refund_window=timedelta(0)) == 0
     assert await store.get_wallet(wallet.id) is not None
@@ -60,7 +60,7 @@ async def test_an_empty_wallet_that_was_never_drawn_on_is_not_archived(store, al
 async def test_a_store_without_a_drained_wallet_query_archives_only_expired_wallets(alice, provider):
     store = MemoryStore()
     now = utcnow()
-    drained = await open_wallet(store, alice, balance="5")
+    drained = await open_wallet(store, alice, balance="5", source="pack")
     expired = await open_wallet(store, alice, balance="5", currency="sms", valid_until=now)
     await fulfill(store, "send_email", 5, {"device": alice}, provider, at=now - timedelta(seconds=1))
     assert (await store.get_wallet(drained.id)).balance == Decimal("0")
@@ -72,7 +72,7 @@ async def test_a_store_without_a_drained_wallet_query_archives_only_expired_wall
 
 
 async def test_a_wallet_with_balance_left_stays_put(store, alice, provider):
-    wallet = await open_wallet(store, alice, balance="10")
+    wallet = await open_wallet(store, alice, balance="10", source="pack")
 
     await fulfill(store, "send_email", 5, {"device": alice}, provider)
 
@@ -81,7 +81,7 @@ async def test_a_wallet_with_balance_left_stays_put(store, alice, provider):
 
 
 async def test_a_drained_wallet_with_overdraft_headroom_stays_put(store, alice):
-    wallet = await open_wallet(store, alice, balance="5", overdraft_limit=Decimal("10"))
+    wallet = await open_wallet(store, alice, balance="5", overdraft_limit=Decimal("10"), source="pack")
     provider = provider_with(
         features={
             "send_email": {
@@ -100,6 +100,35 @@ async def test_a_drained_wallet_with_overdraft_headroom_stays_put(store, alice):
     # Zero balance but still able to fund the next request, so it is not spent out.
     assert await store.get_wallet(wallet.id) is not None
     assert await archived_wallet_ids(store) == []
+
+
+async def test_a_drained_wallet_without_a_window_whose_reset_config_is_empty_is_archived(store, alice, provider):
+    now = utcnow()
+    wallet = await open_wallet(store, alice, balance="5", source="pack", reset_config={})
+    await fulfill(store, "send_email", 5, {"device": alice}, provider, at=now)
+
+    assert await archive_expired_wallets(store, at=now, refund_window=timedelta(0)) == 1
+    assert await archived_wallet_ids(store) == [wallet.id]
+
+
+async def test_a_drained_plan_wallet_stays_live_until_a_plan_switch_closes_it(store, alice, provider):
+    """A refund after the switch stays expired, as it does for a plan wallet that was never drained."""
+    (drained,) = await plan_switch(
+        store, {"device": alice}, [WalletSpec(WalletType.CONSUMABLE, "credits", Decimal("5"))]
+    )
+    now = utcnow()
+    spent = await fulfill(store, "send_email", 5, {"device": alice}, provider, at=now)
+    assert await archive_expired_wallets(store, at=now + timedelta(days=40)) == 0
+
+    (current,) = await plan_switch(
+        store, {"device": alice}, [WalletSpec(WalletType.CONSUMABLE, "credits", Decimal("100"))]
+    )
+    assert await archive_expired_wallets(store) == 1
+    await unfulfill(store, spent.guid)
+
+    assert await store.get_wallet(drained.id) is None
+    assert await archived_wallet_balance(store, drained.id) == Decimal("5")
+    assert [a.wallet.id for a in await effective_allowances(store, alice)] == [current.id]
 
 
 async def test_expired_wallets_are_swept_up_even_though_nothing_ever_touched_them(store, alice):

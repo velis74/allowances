@@ -130,7 +130,7 @@ async def test_unfulfill_on_an_unknown_guid_raises(store):
 
 async def test_unfulfill_restores_an_archived_wallet_that_is_still_valid_with_the_refund(store, alice, provider):
     now = utcnow()
-    wallet = await open_wallet(store, alice, balance="3", valid_until=now + timedelta(days=60))
+    wallet = await open_wallet(store, alice, balance="3", valid_until=now + timedelta(days=60), source="pack")
     result = await fulfill(store, "send_email", 3, {"device": alice}, provider, at=now)
     assert await archive_expired_wallets(store, at=now + timedelta(days=40)) == 1
 

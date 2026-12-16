@@ -179,7 +179,7 @@ async def test_unfulfill_alongside_draining_and_archival_restores_the_wallet_and
     for round_ in range(5):
         user = SubjectRef("auth.user", round_ + 1)
         wallet = await store.create_wallet(
-            subject=user, wallet_type="consumable", currency="credits", balance=Decimal("40")
+            subject=user, wallet_type="consumable", currency="credits", balance=Decimal("40"), source="pack"
         )
         guids = [(await fulfill(store, "use", 1, {"user": user}, provider)).guid for _ in range(16)]
 

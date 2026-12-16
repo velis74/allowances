@@ -20,7 +20,7 @@ from typing import AsyncIterator, Sequence
 
 import adorm
 
-from adorm import OuterRef, Q, Subquery, Sum
+from adorm import F, OuterRef, Q, Subquery, Sum, Value
 from adorm.settings import profiles
 
 from allowances.types import (
@@ -43,6 +43,7 @@ from allowances_adorm.models.allowances import (
     Wallet,
     WalletArchive,
 )
+from allowances_django.ledger_rows import RECORD_COLUMNS, record_transactions
 from allowances_django.locks import MEMBERSHIP_LOCK_NAME, subject_lock_name
 
 _NO_KEY_LOCK = "clause.select_for_update.no_key"
@@ -123,26 +124,22 @@ def to_transaction(row: Transaction, record_guid: uuid.UUID | None) -> CoreTrans
     )
 
 
-def archived_to_transaction(
-    row: TransactionArchive, record_guid: uuid.UUID | None, original_of: dict, reversed_by_id: int | None
-) -> CoreTransaction:
-    """
-    Archive row to value object, with the ids it had in live storage; ``original_of`` maps archive row ids to the
-    original transaction ids.
-    """
-    return CoreTransaction(
-        id=row.original_transaction_id,
-        wallet_id=row.original_wallet_id,
-        kind=TransactionKind(row.kind),
-        amount=row.amount,
+def archived_to_wallet(row: WalletArchive) -> CoreWallet:
+    """Archive row to value object, with the id the wallet had in live storage."""
+    return CoreWallet(
+        id=row.original_wallet_id,
+        subject=SubjectRef(row.subject_type, row.subject_id),
+        wallet_type=WalletType(row.wallet_type),
+        currency=row.currency,
+        balance=row.final_balance,
         created_at=row.original_created_at,
-        record_guid=record_guid,
-        feature=row.feature,
-        storno_of_id=original_of.get(row.storno_of_id),
-        obj=ObjectRef(row.object_type, row.object_id) if row.object_type else None,
-        actor=SubjectRef(row.actor_type, row.actor_id) if row.actor_type else None,
-        metadata=row.metadata,
-        reversed_by_id=reversed_by_id,
+        valid_from=row.valid_from,
+        valid_until=row.valid_until,
+        overdraft_limit=row.overdraft_limit,
+        first_overdraft_at=row.first_overdraft_at,
+        reset_config=row.reset_config,
+        source=row.source,
+        allotment=row.allotment,
     )
 
 
@@ -471,12 +468,13 @@ class AdormStore:
         qs = (
             self._m(Wallet)
             .filter(
+                Q(reset_config__isnull=True) | Q(reset_config={}),
+                Q(scheduled__isnull=True) | Q(scheduled={}),
                 balance__lte=0,
-                reset_config__isnull=True,
                 overdraft_limit__isnull=True,
                 allotment__isnull=True,
-                scheduled__isnull=True,
             )
+            .exclude(source=PLAN_SOURCE)
             .annotate(last_entry_at=Subquery(newest))
             .filter(last_entry_at__lte=idle_since)
             .order_by("created_at", "id")
@@ -559,20 +557,26 @@ class AdormStore:
             qs = qs.select_for_update()
         return [to_transaction(row, record_guid) async for row in qs]
 
-    async def archived_transactions_for_record(self, *, record_guid: uuid.UUID) -> list[CoreTransaction]:
+    async def all_transactions_for_record(
+        self, *, record_guid: uuid.UUID
+    ) -> tuple[list[CoreTransaction], list[CoreTransaction]]:
         record_id = await self._record_id(record_guid)
         if record_id is None:
-            return []
-        rows = [
-            row
-            async for row in self._m(TransactionArchive)
+            return [], []
+        live = (
+            self._m(Transaction)
             .filter(record_id=record_id)
-            .order_by("original_created_at", "original_transaction_id")
-        ]
-        # A storno and the entry it reverses belong to one record.
-        original_of = {row.id: row.original_transaction_id for row in rows}
-        reversed_by = {row.storno_of_id: row.original_transaction_id for row in rows if row.storno_of_id is not None}
-        return [archived_to_transaction(row, record_guid, original_of, reversed_by.get(row.id)) for row in rows]
+            .annotate(row=F("id"), archived=Value(False))
+            .values_list("id", "wallet_id", "created_at", *RECORD_COLUMNS)
+        )
+        archived = (
+            self._m(TransactionArchive)
+            .filter(record_id=record_id)
+            .annotate(row=F("id"), archived=Value(True))
+            .values_list("original_transaction_id", "original_wallet_id", "original_created_at", *RECORD_COLUMNS)
+        )
+        # One statement: a transaction moved between the storages meanwhile is read in exactly one part.
+        return record_transactions([row async for row in live.union(archived, all=True)], record_guid)
 
     async def transactions_for_object(self, *, obj: ObjectRef) -> list[CoreTransaction]:
         rows = [
@@ -690,8 +694,34 @@ class AdormStore:
             ids |= {pk async for pk in acted}
         return sorted(ids)
 
+    async def archived_wallet_ids(self, *, subject: SubjectRef, actors: bool) -> list[object]:
+        held = (
+            self._m(WalletArchive)
+            .filter(subject_type=subject.type, subject_id=subject.id)
+            .values_list("original_wallet_id", flat=True)
+        )
+        ids = {pk async for pk in held}
+        if actors:
+            acted = (
+                self._m(TransactionArchive)
+                .filter(actor_type=subject.type, actor_id=subject.id)
+                .values_list("original_wallet_id", flat=True)
+                .distinct()
+            )
+            ids |= {pk async for pk in acted}
+        return sorted(ids)
+
+    async def lock_archived_wallet(self, *, wallet_id: object) -> CoreWallet | None:
+        ids = _wallet_pks([wallet_id])
+        if not ids:
+            return None
+        rows = self._m(WalletArchive).filter(original_wallet_id=ids[0]).order_by("id").select_for_update()
+        found = [row async for row in rows]
+        return archived_to_wallet(found[0]) if found else None
+
     async def reassign_subject(self, *, old: SubjectRef, new: SubjectRef, actors: bool) -> None:
-        for model in (Wallet, WalletArchive, LicenseModifier):
+        # Archive rows first: an update that waits for a concurrent restore_wallet then finds the restored live row.
+        for model in (WalletArchive, Wallet, LicenseModifier):
             await (
                 self._m(model)
                 .filter(subject_type=old.type, subject_id=old.id)

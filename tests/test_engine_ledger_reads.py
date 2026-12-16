@@ -152,7 +152,7 @@ async def test_a_record_is_reversed_once_every_entry_has_its_storno(store, alice
 
 async def test_entries_of_archived_wallets_count_until_they_are_reversed(store, alice, bob, provider):
     now = utcnow()
-    await open_wallet(store, alice, balance="3")
+    await open_wallet(store, alice, balance="3", source="pack")
     drained = await fulfill(store, "send_email", 3, {"device": alice}, provider, at=now)
     assert await archive_expired_wallets(store, at=now, refund_window=timedelta(0)) == 1
     await open_wallet(store, bob, balance="10", source="credits")
@@ -241,4 +241,4 @@ async def test_is_reversed_on_a_store_without_archived_reads_raises_unsupported_
     spent = await fulfill(store, "send_email", 3, {"device": alice}, provider)
 
     with pytest.raises(UnsupportedOperationError):
-        await allowances.is_reversed(StoreWithout(store, "archived_transactions_for_record"), spent.guid)
+        await allowances.is_reversed(StoreWithout(store, "all_transactions_for_record"), spent.guid)
