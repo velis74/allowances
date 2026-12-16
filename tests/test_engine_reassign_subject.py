@@ -33,6 +33,8 @@ from tests.conftest import CREDITS, open_wallet, provider_with
 from tests.helpers import (
     add_modifier,
     archived_transaction_actors,
+    archived_transaction_amounts,
+    archived_wallet_balance,
     archived_wallet_subject,
     transaction_count,
     transactions_for_wallet,
@@ -258,6 +260,69 @@ async def test_a_subject_without_records_merges_without_error(store):
     await reassign_subject(store, OLD, NEW)
 
     assert [w.id for w in await wallets_for_subject(raw(store), NEW)] == [other.id]
+
+
+def _credits(**kwargs):
+    return {"source": "credits", "overdraft_limit": Decimal("0"), **kwargs}
+
+
+async def test_consolidation_settles_each_wallet_into_the_oldest_matching_wallet_of_the_new_subject(store):
+    kept = await open_wallet(store, NEW, balance="2", **_credits())
+    later = await open_wallet(store, NEW, balance="1", **_credits())
+    spending = await open_wallet(store, OLD, balance="10", **_credits())
+    indebted = await open_wallet(store, OLD, balance="-15", **_credits())
+    empty = await open_wallet(store, OLD, balance="0", **_credits())
+
+    await reassign_subject(store, OLD, NEW, actors=False, consolidate=True)
+
+    held = {w.id: w for w in await wallets_for_subject(raw(store), NEW)}
+    assert {wallet_id: w.balance for wallet_id, w in held.items()} == {kept.id: Decimal("-3"), later.id: Decimal("1")}
+    assert held[kept.id].first_overdraft_at is not None
+    assert await wallets_for_subject(raw(store), OLD) == []
+    assert [(t.kind, t.amount, t.actor) for t in await transactions_for_wallet(raw(store), kept.id)] == [
+        (TransactionKind.TRANSFER, Decimal("10"), NEW),
+        (TransactionKind.TRANSFER, Decimal("-15"), NEW),
+    ]
+    for wallet, amounts in ((spending, [Decimal("-10")]), (indebted, [Decimal("15")]), (empty, [])):
+        assert await archived_wallet_subject(raw(store), wallet.id) == NEW
+        assert await archived_wallet_balance(raw(store), wallet.id) == Decimal("0")
+        assert await archived_transaction_amounts(raw(store), wallet.id) == amounts
+    assert await transactions_for_wallet(raw(store), later.id) == []
+
+
+async def test_consolidation_moves_wallets_without_a_wallet_of_the_same_kind_unchanged(store):
+    now = utcnow()
+    target = await open_wallet(store, NEW, balance="5", **_credits())
+    unmatched = [
+        await open_wallet(store, OLD, balance="1", **_credits(currency="eur")),
+        await open_wallet(store, OLD, balance="2", **_credits(currency="eur")),
+        await open_wallet(store, OLD, balance="3", **_credits(source="budget")),
+        await open_wallet(store, OLD, balance="4", **_credits(wallet_type=WalletType.GRANT)),
+        await open_wallet(store, OLD, balance="5", **_credits(overdraft_limit=Decimal("3"))),
+        await open_wallet(store, OLD, balance="6", **_credits(valid_until=now + timedelta(days=1))),
+        await open_wallet(store, OLD, balance="7", **_credits(reset_config={"time": "00:00:00"})),
+        await open_wallet(store, OLD, balance="8", **_credits(allotment=Decimal("8"))),
+    ]
+    closed = await open_wallet(store, OLD, balance="9", **_credits())
+    await close_wallet(store, closed.id)
+    entries = await transaction_count(raw(store))
+
+    await reassign_subject(store, OLD, NEW, consolidate=True)
+
+    held = {w.id: w.balance for w in await wallets_for_subject(raw(store), NEW)}
+    assert held == {target.id: Decimal("5"), closed.id: Decimal("9"), **{w.id: w.balance for w in unmatched}}
+    assert await transaction_count(raw(store)) == entries
+
+
+async def test_a_fulfilment_drawn_from_a_consolidated_wallet_is_not_refunded(store):
+    target = await open_wallet(store, NEW, balance="2", **_credits())
+    await open_wallet(store, OLD, balance="10", **_credits())
+    result = await fulfill(store, "send_email", 3, {"user": OLD}, _provider())
+
+    await reassign_subject(store, OLD, NEW, consolidate=True)
+    await unfulfill(store, result.guid)
+
+    assert {w.id: w.balance for w in await wallets_for_subject(raw(store), NEW)} == {target.id: Decimal("9")}
 
 
 class _StoreWithoutReassign:

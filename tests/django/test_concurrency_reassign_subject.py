@@ -101,6 +101,21 @@ async def test_a_credit_that_waits_for_the_merge_lands_in_the_moved_wallet(store
     assert (row.subject_id, row.balance) == (NEW.id, Decimal("15"))
 
 
+async def test_a_credit_to_the_new_subject_s_wallet_that_locks_first_is_kept_by_consolidation(store_factory):
+    target = await _open(store_factory(), NEW, "2")
+    duplicate = await _open(store_factory(), OLD, "10")
+    crediting, merging = store_factory(1), store_factory(2)
+
+    await _first_then_second(
+        crediting,
+        lambda: credit(crediting, target.id, Decimal("5")),
+        lambda: reassign_subject(merging, OLD, NEW, consolidate=True),
+    )
+
+    assert [(w.pk, w.balance) async for w in Wallet.objects.filter(subject_id=NEW.id)] == [(target.id, Decimal("17"))]
+    assert not await Wallet.objects.filter(pk=duplicate.id).aexists()
+
+
 async def test_a_membership_change_waits_for_the_merge(store_factory):
     await add_member(store_factory(), OLD, TEAM)
     joining, merging = store_factory(1), store_factory(2)

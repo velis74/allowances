@@ -76,7 +76,8 @@ replaces `old` with `new` as the subject of every live and archived wallet and e
 group of every membership; a membership that would then exist twice is deleted and the one `new` already had is kept.
 With `actors`, it replaces `old` with `new` as the actor of every live and archived transaction. The engine calls it
 inside a unit of work, after `lock_memberships`, its own cycle check and `lock_wallets` over the ids
-`subject_wallet_ids` returned, with `old != new`.
+`subject_wallet_ids` returned, with `old != new`. With `consolidate=True` the engine also locks the wallets of `new`
+and, before the call, settles and archives the consolidated wallets of `old` through the port's own methods.
 
 ## Execution
 

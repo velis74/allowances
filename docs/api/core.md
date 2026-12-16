@@ -257,7 +257,8 @@ order, each member's groups in creation order. `subject` itself is not included.
 ### `reassign_subject`
 
 ```python
-async def reassign_subject(store, old: SubjectRef, new: SubjectRef, *, actors=True) -> None
+async def reassign_subject(store, old: SubjectRef, new: SubjectRef, *, actors=True,
+                           consolidate=False) -> None
 ```
 
 Moves everything bound to `old` to `new`, for one person or entity recorded as two subjects. See [Merging duplicate
@@ -265,6 +266,11 @@ subjects](/guide/merging-subjects).
 
 - Every wallet held by `old`, live (open or closed) and archived, is held by `new`, with its id, balance (a negative one
   too) and ledger entries unchanged. No ledger entry is written.
+- With `consolidate=True`, a wallet of `old` valid now is first settled into the oldest wallet of `new` valid now of the
+  same wallet type, currency, `source`, `overdraft_limit` and `valid_until`: its balance, negative too, moves there as a
+  pair of `TRANSFER` entries with the actor `new`, and the emptied wallet is archived. Windowed wallets, wallets with an
+  `allotment` and wallets with a plan switch scheduled for later are not settled. See [Consolidating
+  wallets](/guide/merging-subjects#consolidating-wallets).
 - Every modifier of `old` applies to `new`.
 - Every membership names `new` instead of `old`, as member and as group; a membership `new` already has is kept once.
 - With `actors=True`, every ledger entry, live and archived, whose `actor` is `old` has the actor `new`.
@@ -275,8 +281,8 @@ implement the optional `subject_wallet_ids` and `reassign_subject` (see [Store](
 raises.
 
 Runs in one unit of work: it takes the membership lock (`Store.lock_memberships()`), then locks the live wallets of
-`old`, and with `actors=True` the live wallets holding an entry whose actor is `old`, in one `Store.lock_wallets` call,
-then moves the rows. An operation that holds one of those wallets completes
+`old`, with `actors=True` the live wallets holding an entry whose actor is `old`, and with `consolidate=True` the live
+wallets of `new`, in one `Store.lock_wallets` call, then moves the rows. An operation that holds one of those wallets completes
 first and its effect is moved with the wallet; one that reaches them later waits, then works on the moved wallets. A
 wallet or ledger entry of `old` committed after the merge has updated the rows stays with `old`; see [Concurrent
 operations](/guide/merging-subjects#concurrent-operations).

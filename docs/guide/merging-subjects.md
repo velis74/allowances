@@ -29,13 +29,44 @@ duplicate_user.delete()
 | Memberships with `old` as member or as group | Name `new`; a membership `new` already has is kept once |
 | Ledger entries with `actor` `old`, live and archived (`actors=True`) | `actor` is `new` |
 
-No ledger entry is written: balances are not transferred, the wallets change holder. A negative balance moves like any
-other, so a debt follows the subject. The ids, amounts, fulfilment records and attached objects of the ledger stay as
-they are; `actor` is the only ledger field the merge changes, and `actors=False` leaves it too.
+Without [consolidation](#consolidating-wallets) no ledger entry is written: balances are not transferred, the wallets
+change holder. A negative balance moves like any other, so a debt follows the subject. The ids, amounts, fulfilment
+records and attached objects of the ledger stay as they are; `actor` is the only ledger field the merge changes, and
+`actors=False` leaves it too.
+
+## Consolidating wallets
+
+With `consolidate=True` the merge first settles each wallet of `old` into a wallet `new` already holds, so the merged
+subject holds one wallet of each kind instead of two:
+
+```python
+await reassign_subject(store, duplicate, kept, consolidate=True)
+```
+
+A wallet of `old` is settled when it and a wallet of `new` are both valid now and have the same wallet type, currency,
+`source`, `overdraft_limit` and `valid_until`. Its balance, positive or negative, moves to that wallet as a pair of
+`TRANSFER` entries under one fulfilment record, with the actor `new`: a debt of `old` reduces `new`'s balance and may
+make it negative. A target that becomes negative gets `first_overdraft_at` (the settled wallet's, or now) unless it has
+one. The emptied wallet ends now (`valid_until`) and is archived, and its archive is held by `new`. Grant wallets are
+settled like consumable ones.
+
+- Several wallets of `old` of one kind are all settled into the same wallet of `new`.
+- When `new` holds several wallets of that kind, the oldest one (by `(created_at, id)`) receives them; the others stay
+  as they are.
+- Not settled, and moved unchanged: windowed wallets (their balance is a per-window allotment), wallets with an
+  `allotment` (a plan switch adjusts them), wallets with a plan switch scheduled for a later date, closed and expired
+  wallets, and wallets without a wallet of the same kind at `new`. Two such wallets of `old` are not merged with each
+  other.
+
+The settled wallets are archived, so an operation recorded on them before the merge behaves as on any archived wallet:
+`unfulfill` of an earlier fulfilment skips its entries and returns nothing, `unfulfill` of an earlier transfer out of it
+raises `WalletNotFoundError`, and `credit` or `transfer` with its id raises `WalletNotFoundError`. Settle or reverse
+pending fulfilments before a consolidating merge. The default, `consolidate=False`, keeps every wallet and writes no
+ledger entry.
 
 ## Operations made under the old subject
 
-The wallets keep their ids, so every operation recorded before the merge finishes on the moved wallets:
+Without consolidation the wallets keep their ids, so every operation recorded before the merge finishes on the moved wallets:
 
 - `unfulfill(guid)` of a fulfilment made under `old` writes its stornos to the moved wallets and returns the amount
   to `new`'s balance;
@@ -57,8 +88,9 @@ A merge whose memberships would form a cycle raises `MembershipCycleError` and c
 ## Concurrent operations
 
 `reassign_subject` runs in one unit of work. It takes the membership lock (`Store.lock_memberships()`), then locks
-every live wallet of `old`, and with `actors=True` every live wallet holding an entry whose actor is `old`, in one
-`Store.lock_wallets` call, in ascending id, the [lock order](/api/core#lock-order) of every other operation:
+every live wallet of `old`, with `actors=True` every live wallet holding an entry whose actor is `old`, and with
+`consolidate=True` every live wallet of `new`, in one `Store.lock_wallets` call, in ascending id, the
+[lock order](/api/core#lock-order) of every other operation:
 
 - An operation that holds one of those wallets (`credit`, `fulfill`, `transfer`, `unfulfill`, `close_wallet`, archival)
   completes first; the merge then moves the wallet with its result.

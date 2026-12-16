@@ -51,7 +51,8 @@ up on the store; the function that needs a missing one raises
     and as group of every membership; a membership that would then exist twice is deleted, the one ``new`` already
     had is kept. With ``actors``, replace ``old`` with ``new`` as the actor of every live and archived transaction.
     The engine calls it inside a unit of work, after ``lock_memberships``, a cycle check and ``lock_wallets`` of the
-    ids ``subject_wallet_ids`` returned; ``old`` and ``new`` differ and their merged memberships form no cycle.
+    ids ``subject_wallet_ids`` returned (with consolidation also for ``new``, whose matching wallets have then received
+    the balances of ``old``'s archived ones); ``old`` and ``new`` differ and their merged memberships form no cycle.
 """
 
 from __future__ import annotations

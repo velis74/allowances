@@ -1322,10 +1322,73 @@ async def _merge_forms_cycle(store: Store, old: SubjectRef, new: SubjectRef) -> 
     return False
 
 
-async def reassign_subject(store: Store, old: SubjectRef, new: SubjectRef, *, actors: bool = True) -> None:
+def _consolidable(wallet: Wallet, at: datetime) -> bool:
+    """
+    Whether ``wallet`` takes part in consolidation: valid at ``at``, with a stored balance, no allotment and no plan
+    switch scheduled after ``at``.
+    """
+    pending = bool(wallet.scheduled) and _scheduled_at(wallet) > at
+    return wallet.is_valid_at(at) and not wallet.reset_config and wallet.allotment is None and not pending
+
+
+def _same_kind(a: Wallet, b: Wallet) -> bool:
+    return (a.wallet_type, a.currency, a.source, a.overdraft_limit, a.valid_until) == (
+        b.wallet_type,
+        b.currency,
+        b.source,
+        b.overdraft_limit,
+        b.valid_until,
+    )
+
+
+async def _consolidate(store: Store, old: SubjectRef, new: SubjectRef, locked: dict, at: datetime) -> None:
+    """
+    Settle each consolidable wallet of ``old`` into the oldest consolidable wallet of ``new`` of the same kind and
+    archive it. ``locked`` holds the locked wallets of both subjects by id.
+    """
+    wallets = [await _settle(store, w, at) for w in locked.values() if w.subject in (old, new)]
+    wallets = sorted((w for w in wallets if _consolidable(w, at)), key=lambda w: (w.created_at, w.id))
+    targets = [w for w in wallets if w.subject == new]
+    record = None
+    for source in (w for w in wallets if w.subject == old):
+        index = next((i for i, target in enumerate(targets) if _same_kind(source, target)), None)
+        if index is None:
+            continue
+        target = targets[index]
+        if source.balance != 0:
+            record = record or await store.get_or_create_record()
+            for wallet, amount in ((source, _negated(source.balance)), (target, source.balance)):
+                await store.create_transaction(
+                    wallet_id=wallet.id,
+                    kind=TransactionKind.TRANSFER,
+                    amount=amount,
+                    record_guid=record.guid,
+                    at=at,
+                    actor=new,
+                )
+            balance = target.balance + source.balance
+            first_overdraft = target.first_overdraft_at
+            if first_overdraft is None and balance < 0:
+                first_overdraft = source.first_overdraft_at or at
+            target = replace(target, balance=balance, first_overdraft_at=first_overdraft)
+            await store.save_wallet(target)
+            targets[index] = target
+        emptied = replace(source, balance=_ZERO, valid_until=at, scheduled=None)
+        await store.save_wallet(emptied)
+        await store.archive_wallet(emptied)
+
+
+async def reassign_subject(
+    store: Store, old: SubjectRef, new: SubjectRef, *, actors: bool = True, consolidate: bool = False
+) -> None:
     """
     Move every wallet, modifier and membership of ``old`` to ``new``, and with ``actors`` the actor of every ledger
     entry made by ``old``, in one unit of work. ``old == new`` changes nothing.
+
+    With ``consolidate``, a wallet of ``old`` valid now is first settled into the oldest wallet of ``new`` of the same
+    type, currency, source, ``overdraft_limit`` and ``valid_until``: its balance, negative too, moves there as a pair of
+    ``TRANSFER`` entries with the actor ``new``, and the emptied wallet is archived. Windowed wallets, wallets with an
+    ``allotment`` and wallets with a plan switch scheduled for later are not consolidated; they move like the others.
 
     Raises :class:`~allowances.errors.MembershipCycleError` when the merged memberships would form a cycle, and
     :class:`~allowances.errors.UnsupportedOperationError` when the store has no ``subject_wallet_ids`` or
@@ -1337,9 +1400,15 @@ async def reassign_subject(store: Store, old: SubjectRef, new: SubjectRef, *, ac
     reassign = getattr(store, "reassign_subject", None)
     if wallet_ids is None or reassign is None:
         raise UnsupportedOperationError(f"{type(store).__name__} does not implement reassign_subject")
+    at = utcnow()
     async with store.unit_of_work():
         await store.lock_memberships()
         if await _merge_forms_cycle(store, old, new):
             raise MembershipCycleError(f"{old} cannot be merged into {new}: their memberships would form a cycle")
-        await _lock(store, await wallet_ids(subject=old, actors=actors))
+        ids = await wallet_ids(subject=old, actors=actors)
+        if consolidate:
+            ids = [*ids, *await wallet_ids(subject=new, actors=False)]
+        locked = await _lock(store, ids)
+        if consolidate:
+            await _consolidate(store, old, new, locked, at)
         await reassign(old=old, new=new, actors=actors)

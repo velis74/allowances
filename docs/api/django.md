@@ -48,7 +48,7 @@ async def remove_member(member, group, *, store=None) -> bool
 async def groups_of(obj, *, store=None) -> list
 async def effective_allowances(subject, *, at=None, wallet_types=None, currencies=None,
                                store=None) -> list[Allowance]
-async def reassign_subject(old, new, *, actors=True, store=None)
+async def reassign_subject(old, new, *, actors=True, consolidate=False, store=None)
 ```
 
 `subjects`, `subject`, `member`, `group`, `actor` and `obj` take model instances or refs, interchangeably. `wallet`,

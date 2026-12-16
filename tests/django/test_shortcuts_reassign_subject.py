@@ -52,3 +52,15 @@ def test_shortcut_keeps_actors_when_asked(dj):
 
     assert [t.actor_id for t in Transaction.objects.filter(wallet_id=wallet.id)] == [str(duplicate.pk)]
     assert Wallet.objects.get(pk=wallet.id).subject_id == str(kept.pk)
+
+
+@override_settings(ALLOWANCES=CONFIG)
+def test_shortcut_consolidates_the_duplicate_user_s_wallets_when_asked(dj):
+    duplicate, kept = User.objects.create(username="ana-2"), User.objects.create(username="ana")
+    spec = WalletSpec(WalletType.CONSUMABLE, "credits", Decimal("10"))
+    target = dj.open_wallet(kept, spec, source="budget")
+    dj.open_wallet(duplicate, spec, source="budget")
+
+    dj.reassign_subject(duplicate, kept, consolidate=True)
+
+    assert [(w.pk, w.balance) for w in Wallet.objects.all()] == [(target.id, Decimal("20"))]
