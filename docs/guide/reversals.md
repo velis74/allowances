@@ -76,6 +76,10 @@ the same id, and writes the storno there:
   again. A drained wallet is archived again by a later sweep, once it is drained and idle for the refund window.
 - A wallet whose validity has ended is archived again in the same unit of work, storno included. The ledger shows the
   reversal; the amount stays expired.
+- A plan wallet (`source="plan"`) without `valid_until` whose holder has a plan wallet of the same type and currency
+  opened after it, valid at the reversal, has been replaced by a plan switch. It is closed at that wallet's opening
+  time, as the switch closes a plan wallet, and archived again like an expired wallet: the refund stays expired.
+  Wallets drained and archived by 0.5.2 and earlier are such wallets.
 
 Entries of archived wallets are read with the store's optional `all_transactions_for_record`, and a wallet is
 restored with its optional `restore_wallet` (both in every bundled store). A custom store without

@@ -629,6 +629,35 @@ def _unreversed(transactions: Iterable[Transaction]) -> list[Transaction]:
     return [t for t in unique if t.kind != TransactionKind.STORNO and t.id not in reversed_ids]
 
 
+def _opened(wallet: Wallet) -> datetime:
+    """When ``wallet`` became valid: its ``valid_from``, otherwise its creation time."""
+    return wallet.valid_from or wallet.created_at
+
+
+async def _close_superseded(store: Store, wallet: Wallet, at: datetime) -> Wallet:
+    """
+    Close the restored plan wallet ``wallet`` without ``valid_until`` when its holder has a plan wallet of the same type
+    and currency, valid at ``at``, opened after it: a plan switch has replaced it. ``valid_until`` becomes the opening
+    time of the earliest such wallet, as the switch would have set it. Other wallets are returned unchanged.
+
+    The holder's plan wallets are read without locks; only ``wallet``, already held, is written.
+    """
+    if wallet.source != PLAN_SOURCE or wallet.valid_until is not None:
+        return wallet
+    newer = [
+        _opened(w)
+        for w in await store.find_wallets(
+            subjects=[wallet.subject], wallet_types=[wallet.wallet_type], currencies=[wallet.currency], at=at
+        )
+        if w.id != wallet.id and w.source == PLAN_SOURCE and _opened(w) > _opened(wallet)
+    ]
+    if not newer:
+        return wallet
+    wallet = replace(wallet, valid_until=min(newer))
+    await store.save_wallet(wallet)
+    return wallet
+
+
 async def unfulfill(
     store: Store, guid: uuid.UUID, at: datetime | None = None, *, actor: SubjectRef | None = None
 ) -> None:
@@ -642,6 +671,9 @@ async def unfulfill(
     The storno goes to the original's wallet, also when that wallet is archived: the wallet is restored to live
     storage with its ledger. When it is still valid at ``at`` (``valid_until`` empty or later) it stays live and the
     refunded amount can be spent again; otherwise it is archived again with the storno, and the amount stays expired.
+    A restored plan wallet (``source="plan"``) without ``valid_until`` whose holder has a later plan wallet of the
+    same type and currency was replaced by a plan switch: it is closed at the later wallet's opening time and archived
+    again, as an expired wallet.
 
     Reversing a transfer takes the amount back from its target. The check nets every storno of the
     record on that wallet, so a consumption of the transferred amount under the same guid is given
@@ -696,6 +728,8 @@ async def unfulfill(
         live, back = await _hold(store, wanted, take_archived, gone)
         wallets = {**live, **back}
         wallets = {wallet_id: await _settle(store, wallet, at) for wallet_id, wallet in wallets.items()}
+        for wallet_id in sorted(restored):
+            wallets[wallet_id] = await _close_superseded(store, wallets[wallet_id], at)
         # Read again under the wallet locks: every entry to reverse is now in live storage and stays there.
         originals = [
             t for t in _unreversed(await store.transactions_for_record(record_guid=guid)) if t.wallet_id in wallets

@@ -131,6 +131,49 @@ async def test_a_drained_plan_wallet_stays_live_until_a_plan_switch_closes_it(st
     assert [a.wallet.id for a in await effective_allowances(store, alice)] == [current.id]
 
 
+async def _archive_now(store, wallet_id):
+    """Archive a live wallet as the draw of 0.5.2 archived a drained one: validity unchanged."""
+    async with store.unit_of_work():
+        await store.archive_wallet(await store.get_wallet(wallet_id, lock=True))
+
+
+async def test_a_plan_wallet_archived_drained_by_0_5_2_and_replaced_by_a_plan_switch_stays_expired_after_a_refund(
+    store, alice, provider
+):
+    (drained,) = await plan_switch(
+        store, {"device": alice}, [WalletSpec(WalletType.CONSUMABLE, "credits", Decimal("3"))]
+    )
+    spent = await fulfill(store, "send_email", 3, {"device": alice}, provider)
+    await _archive_now(store, drained.id)
+    (current,) = await plan_switch(
+        store, {"device": alice}, [WalletSpec(WalletType.CONSUMABLE, "credits", Decimal("10"))]
+    )
+
+    await unfulfill(store, spent.guid)
+
+    assert [(a.wallet.id, a.balance) for a in await effective_allowances(store, alice)] == [(current.id, Decimal("10"))]
+    assert await store.get_wallet(drained.id) is None
+    assert await archived_wallet_ids(store) == [drained.id]
+    assert await archived_wallet_balance(store, drained.id) == Decimal("3")
+    assert sorted(await archived_transaction_amounts(store, drained.id)) == [Decimal("-3"), Decimal("3")]
+
+
+async def test_a_plan_wallet_archived_drained_by_0_5_2_without_a_later_plan_is_restored_with_the_refund(
+    store, alice, provider
+):
+    (drained,) = await plan_switch(
+        store, {"device": alice}, [WalletSpec(WalletType.CONSUMABLE, "credits", Decimal("3"))]
+    )
+    spent = await fulfill(store, "send_email", 3, {"device": alice}, provider)
+    await _archive_now(store, drained.id)
+
+    await unfulfill(store, spent.guid)
+
+    assert [(a.wallet.id, a.balance) for a in await effective_allowances(store, alice)] == [(drained.id, Decimal("3"))]
+    assert (await store.get_wallet(drained.id)).valid_until is None
+    assert await archived_wallet_ids(store) == []
+
+
 async def test_expired_wallets_are_swept_up_even_though_nothing_ever_touched_them(store, alice):
     now = utcnow()
     wallet = await open_wallet(store, alice, balance="7", valid_until=now - timedelta(days=1))

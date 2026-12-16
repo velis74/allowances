@@ -64,6 +64,9 @@
   wallet's balance. The record's live and archived entries are read in one statement and its wallets are taken one at a
   time in ascending id (a live one locked, an archived one restored), so concurrent reversals, archival and fulfilments
   over the same wallets neither skip nor repeat a storno nor deadlock.
+  A restored plan wallet without `valid_until` (a drained plan wallet archived by 0.5.2) whose holder has a plan
+  wallet of the same type and currency opened after it is closed at that wallet's opening time and archived again, so
+  the refund stays expired and the holder keeps one valid plan wallet.
 - `InsufficientBalanceError.result.modifier_applied` from `fulfill` is the applied modifier factor, as `peek` reports
   it, instead of always `None`.
 - `overdraft_limit` bounds the wallet's balance: the overdraft pass of `fulfill` and `peek` takes at most

@@ -73,7 +73,8 @@ Idempotent — an already-reversed transaction is skipped. An unknown guid raise
 A storno goes to the wallet of the entry it reverses, also when that wallet is archived: the wallet is restored to live
 storage with its ledger and keeps its id. A wallet still valid at `at` stays live and the refunded amount can be spent
 again; a wallet whose `valid_until` is at or before `at` is archived again with the storno, and the amount stays
-expired. See [Reversing entries of archived wallets](/guide/reversals#reversing-entries-of-archived-wallets).
+expired. A restored plan wallet without `valid_until` whose holder has a later plan wallet of the same type and currency
+is closed at that wallet's opening time and archived again. See [Reversing entries of archived wallets](/guide/reversals#reversing-entries-of-archived-wallets).
 
 Reversing a transfer takes the amount back from its target. The check nets all of the record's stornos on the target, so
 consumption of the transferred amount under the same guid is given back first. When the target would end below zero
@@ -396,7 +397,6 @@ Locks nothing and writes nothing; like `peek`, it reserves nothing.
 
 ### Lock order
 
-`fulfill`, `unfulfill`, `transfer`, `close_wallet`, `plan_switch`, `cancel_scheduled_switch`,
 Every operation takes its locks in one global order:
 
 1. subjects (`lock_subject`), in ascending `str(subject)`: `acquire_wallet` and `reassign_subject`;

@@ -19,6 +19,11 @@ entry is `refund_window` old (default 30 days; Django: `settings.ALLOWANCES_REFU
 `unfulfill` restores an archived wallet to write a storno, instead of skipping the entry or raising for a transfer.
 `overdraft_limit=Decimal("0")` set only to keep a wallet from being archived when drained is no longer needed.
 
+0.5.2 archived a drained plan wallet with `valid_until` empty. When a plan switch has opened a newer plan wallet of the
+same type and currency since, `unfulfill` of an entry on the archived one closes it at the newer wallet's opening time
+and archives it again, so the refund stays expired and the subject keeps one valid plan wallet. See
+[Reversing entries of archived wallets](/guide/reversals#reversing-entries-of-archived-wallets).
+
 Custom backends: `has_unreversed_archived_entries` is replaced by the optional `all_transactions_for_record`,
 `restore_wallet` and `find_drained_wallets`; `reassign_subject` also uses the optional `archived_wallet_ids` and
 `lock_archived_wallet`. See [Writing a backend](/backends/writing-a-backend).
