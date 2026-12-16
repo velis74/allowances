@@ -92,13 +92,14 @@ A merge whose memberships would form a cycle raises `MembershipCycleError` and c
 
 `reassign_subject` runs in one unit of work. It locks `old` and `new` (`lock_subject`, in ascending `str(subject)`),
 so an `acquire_wallet` for either subject waits for the merge, and takes the membership lock
-(`Store.lock_memberships()`). Then it locks every live wallet of `old`, with `actors=True` every live wallet holding an
-entry whose actor is `old`, and with `consolidate=True` every live wallet of `new`, in one `Store.lock_wallets` call, in
-ascending id, the
-[lock order](/api/core#lock-order) of every other operation:
+(`Store.lock_memberships()`). Then it locks every wallet of `old`, live or archived, with `actors=True` every wallet
+holding an entry whose actor is `old`, and with `consolidate=True` every live wallet of `new`, one at a time in
+ascending id, the [lock order](/api/core#lock-order) of every other operation:
 
 - An operation that holds one of those wallets (`credit`, `fulfill`, `transfer`, `unfulfill`, `close_wallet`, archival)
-  completes first; the merge then moves the wallet with its result.
+  completes first; the merge then moves the wallet with its result. A wallet that an `unfulfill` restores from the
+  archive while the merge waits for it is moved after the restore; one that the merge reaches first is restored after
+  the merge, held by `new`.
 - An operation that addresses wallets or records by id waits while the merge holds them, then acts on the moved
   wallets: `credit`, `transfer`, `unfulfill` and `close_wallet` with an id of a moved wallet or a guid of a record
   made under `old`, and a `fulfill` naming `old` that chose its wallets before the merge committed. A credit to the
@@ -118,6 +119,7 @@ or call `reassign_subject` again: a repeated merge moves what is left and change
 
 ## Stores
 
-`reassign_subject` uses two optional store methods, `subject_wallet_ids` and `reassign_subject`; every store shipped
-with the library implements them. A custom store without them raises `UnsupportedOperationError` for this function
+`reassign_subject` uses two optional store methods, `subject_wallet_ids` and `reassign_subject`, and locks archived
+wallets with two more, `archived_wallet_ids` and `lock_archived_wallet`; every store shipped with the library
+implements them. A custom store without them raises `UnsupportedOperationError` for this function
 only; see [Writing a backend](/backends/writing-a-backend#optional-methods).

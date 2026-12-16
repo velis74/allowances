@@ -19,8 +19,9 @@ entry is `refund_window` old (default 30 days; Django: `settings.ALLOWANCES_REFU
 `unfulfill` restores an archived wallet to write a storno, instead of skipping the entry or raising for a transfer.
 `overdraft_limit=Decimal("0")` set only to keep a wallet from being archived when drained is no longer needed.
 
-Custom backends: `has_unreversed_archived_entries` is replaced by the optional `archived_transactions_for_record`,
-`restore_wallet` and `find_drained_wallets`; see [Writing a backend](/backends/writing-a-backend).
+Custom backends: `has_unreversed_archived_entries` is replaced by the optional `all_transactions_for_record`,
+`restore_wallet` and `find_drained_wallets`; `reassign_subject` also uses the optional `archived_wallet_ids` and
+`lock_archived_wallet`. See [Writing a backend](/backends/writing-a-backend).
 
 ### Custom backends: `create_transaction` takes `metadata`
 

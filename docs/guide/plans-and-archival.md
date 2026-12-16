@@ -136,9 +136,11 @@ ALLOWANCES_REFUND_WINDOW = timedelta(days=90)   # settings.py
 
 A drained wallet has a balance of zero or below, at least one ledger entry, and none of: an `overdraft_limit`
 (including `0`), a [sliding window](/guide/sliding-windows) (the window restores its balance), an `allotment` (the next
-plan switch or `adjust_wallet` funds it again), a scheduled plan switch. A wallet opened empty and never used is not
-drained. Until it is archived, a drained wallet is listed by `effective_allowances` with balance `0`, and `credit` and
-`transfer` accept it.
+plan switch or `adjust_wallet` funds it again), a scheduled plan switch, the source `"plan"`. A wallet opened empty and
+never used is not drained. A plan wallet is not archived as drained: the next plan switch closes it, as it does an
+undrained one, and the sweep archives it once expired, so a refund after the switch stays expired whether or not the
+wallet ran dry. Until it is archived, a drained wallet is listed by `effective_allowances` with balance `0`, and
+`credit` and `transfer` accept it.
 
 An expired wallet does not wait for the refund window: a refund into it is [kept in the
 archive](/guide/reversals#reversing-entries-of-archived-wallets) and cannot be spent.

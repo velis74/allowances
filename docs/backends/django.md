@@ -174,10 +174,14 @@ locking only the transaction rows would let two concurrent reversals read the sa
 them before the wallets would invert the order a wallet's archival takes when it deletes them. The unique constraint
 on `storno_of` additionally rejects a second storno of the same transaction.
 
-`unfulfill` restores an archived wallet after its `lock_wallets` call: `restore_wallet` locks the `WalletArchive` row
-(`SELECT ... FOR UPDATE`), inserts the wallet and its transactions into the live tables under their original ids and
-deletes the archive rows. A concurrent restore of the same wallet waits for that row lock and then finds no archive
-row; the engine then locks the wallet in the live table.
+`unfulfill` reads the record's live and archived transactions in one `UNION ALL` statement, so a wallet archived or
+restored by a concurrent operation is seen in exactly one of the tables. It then takes the wallets one at a time in
+ascending id: a live wallet with `lock_wallets`, an archived one with `restore_wallet`, which locks the `WalletArchive`
+row (`SELECT ... FOR UPDATE`), inserts the wallet and its transactions into the live tables under their original ids
+and deletes the archive rows. A concurrent restore of the same wallet waits for that row lock and then finds no archive
+row; the engine reads the record again and takes the wallet from the table it is in now (archived again, it has a new
+`WalletArchive` row). `reassign_subject` locks the `WalletArchive` rows of `old` in the same ascending pass
+(`lock_archived_wallet`), so a restore waits for the merge and inserts the wallet under `new`.
 
 `lock_memberships` locks the `AllowancesLock` row `"membership"` with `SELECT ... FOR UPDATE`, held until the
 transaction ends, so two concurrent `add_member` calls cannot each pass the cycle check and together form a cycle.

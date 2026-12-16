@@ -80,11 +80,12 @@ consumption of the transferred amount under the same guid is given back first. W
 (`max(effective_balance, 0)` plus that net change is negative; a restored target's balance counts),
 `InsufficientBalanceError` is raised and nothing is written.
 
-The record is locked first, then every live wallet its transactions touch, in one `lock_wallets` call; archived wallets
-are restored after that, in ascending id. Archived entries are read with the store's optional
-`archived_transactions_for_record` (without it only live entries are reversed); restoring needs the optional
-`restore_wallet`, without which `UnsupportedOperationError` is raised when an entry to reverse is on an archived wallet,
-and nothing is written.
+The record is locked first. Its live and archived entries are read in one statement, with the store's optional
+`all_transactions_for_record` (without it only live entries are reversed). Then the wallets of the entries to reverse
+are taken one at a time, in ascending id: a live wallet is locked with `lock_wallets`, an archived one is restored with
+the optional `restore_wallet`. A wallet that a concurrent operation moved between live and archived storage meanwhile
+is taken from where it is now. Without `restore_wallet`, `UnsupportedOperationError` is raised when an entry to reverse
+is on an archived wallet, and nothing is written. An entry whose wallet is neither live nor archived is not reversed.
 
 ### `plan_switch`
 
@@ -223,9 +224,10 @@ Move into the archive the wallets whose `valid_until` is at or before `at` (a wa
 many. `DEFAULT_REFUND_WINDOW` (in `allowances` and `allowances.sync`) is 30 days.
 
 A drained wallet has a balance of zero or below, at least one ledger entry, no `reset_config`, no `overdraft_limit`, no
-`allotment` and no scheduled plan switch. Drained wallets are found with the store's optional `find_drained_wallets`;
-without it only expired wallets are archived. Expired wallets do not wait for the refund window. Run it from a periodic
-job: fulfilment ignores expired wallets and leaves drained wallets live. See
+`allotment`, no scheduled plan switch and a `source` other than `"plan"`. A drained plan wallet stays live until a plan
+switch closes it, as an undrained one does, and is archived once expired. Drained wallets are found with the store's
+optional `find_drained_wallets`; without it only expired wallets are archived. Expired wallets do not wait for the
+refund window. Run it from a periodic job: fulfilment ignores expired wallets and leaves drained wallets live. See
 [Archival](/guide/plans-and-archival#archival).
 
 ### `find_unattached_fulfillment_records`
@@ -290,7 +292,7 @@ wallets too.
 `lock=True` locks the record as `unfulfill` does, until the caller's unit of work ends, so a reversal or replacement
 decided on the answer within that unit of work does not race another one. Raises `RecordNotFoundError` for an unknown
 `guid`, and `UnsupportedOperationError` when the store does not implement the optional
-`archived_transactions_for_record` (see [Store](#store)).
+`all_transactions_for_record` (see [Store](#store)).
 
 ### `add_member`
 
@@ -351,9 +353,11 @@ implement the optional `subject_wallet_ids` and `reassign_subject` (see [Store](
 raises.
 
 Runs in one unit of work: it locks `old` and `new` with `lock_subject` (in ascending `str(subject)`), takes the
-membership lock (`Store.lock_memberships()`), then locks the live wallets of `old`, with `actors=True` the live wallets
-holding an entry whose actor is `old`, and with `consolidate=True` the live wallets of `new`, in one
-`Store.lock_wallets` call, then moves the rows. An operation that holds one of those wallets completes first and its
+membership lock (`Store.lock_memberships()`), then locks the wallets of `old`, with `actors=True` the wallets holding an
+entry whose actor is `old`, and with `consolidate=True` the live wallets of `new`, one at a time in ascending id (a live
+wallet with `Store.lock_wallets`, an archived one with the store's optional `archived_wallet_ids` and
+`lock_archived_wallet`), then moves the rows. An `unfulfill` that restores an archived wallet of `old` meanwhile waits
+for the merge and restores it held by `new`. An operation that holds one of those wallets completes first and its
 effect is moved with the wallet; one that reaches them later waits, then works on the moved wallets. A wallet or ledger
 entry of `old` committed after the merge has updated the rows stays with `old`; see [Concurrent
 operations](/guide/merging-subjects#concurrent-operations).
@@ -399,13 +403,13 @@ Every operation takes its locks in one global order:
 2. the membership lock (`Store.lock_memberships()`): `add_member`, `remove_member`, `reassign_subject`, and
    `acquire_wallet` on a store without `lock_subject`;
 3. a fulfilment record;
-4. wallets: `fulfill`, `unfulfill`, `transfer`, `close_wallet`, `plan_switch`, `cancel_scheduled_switch`,
-   `archive_expired_wallets` and `reassign_subject` lock every wallet they use in one `Store.lock_wallets` call, which
-   takes the locks in ascending wallet id, before reading the balances they rely on, and lock no further wallet
-   afterwards; `credit` and `adjust_wallet` lock their one wallet with `get_wallet(..., lock=True)`. `unfulfill` then
-   restores archived wallets (`restore_wallet`) in ascending id; a restored wallet is new in live storage, and no other
-   operation holds its lock. A wallet that a concurrent `unfulfill` restored first is locked after its
-   `restore_wallet` call returns nothing;
+4. wallets, in ascending wallet id, before reading the balances an operation relies on: `fulfill`, `transfer`,
+   `close_wallet`, `plan_switch`, `cancel_scheduled_switch` and `archive_expired_wallets` lock every wallet they use in
+   one `Store.lock_wallets` call, which takes the locks in ascending id; `credit` and `adjust_wallet` lock their one
+   wallet with `get_wallet(..., lock=True)`. `unfulfill` and `reassign_subject` also take archived wallets and lock one
+   wallet at a time in ascending id: a live wallet with `lock_wallets`, an archived one through its archive row
+   (`restore_wallet`, `lock_archived_wallet`). A wallet that the operation they waited for moved between live and
+   archived storage is taken again from where it is now;
 5. ledger entries: `attach` and `reassign_subject` lock the entries they change in ascending id.
 
 No operation takes a lock of an earlier step after one of a later step. Several calls in one unit of work of the
@@ -415,7 +419,7 @@ ascending `str(subject)`. A unit of work that calls `add_member` and then `acqui
 `acquire_wallet`, can wait in a cycle with a concurrent `reassign_subject` or `acquire_wallet`; the database aborts one
 of them with a deadlock error.
 
-The row update of `reassign_subject` also locks every wallet of `old` committed after its `lock_wallets` call. Such a
+The row update of `reassign_subject` also locks every wallet of `old` committed after its wallet locks. Such a
 wallet has a higher id than the locked ones unless its id was assigned before theirs and it committed later. Only then
 can two operations wait for each other: one that holds that wallet and waits for a wallet the merge holds (a `fulfill`
 or `transfer` over both). The database detects the cycle and aborts one of the two units of work with a deadlock
@@ -554,18 +558,20 @@ wallet ids, and [Writing a backend](/backends/writing-a-backend) for the full me
 `unit_of_work` is a coroutine function; `unit_of_work()` returns an asynchronous context manager
 (`async with store.unit_of_work():`). A store whose methods never suspend also serves `allowances.sync`.
 
-`transactions_for_object(*, obj)`, `archived_transactions_for_record(*, record_guid)`, `restore_wallet(*, wallet_id)`,
+`transactions_for_object(*, obj)`, `all_transactions_for_record(*, record_guid)`, `restore_wallet(*, wallet_id)`,
 `find_drained_wallets(*, idle_since)`, `transactions_for_subject(*, subject, kinds, since, until)`,
-`subject_wallet_ids(*, subject, actors)`, `reassign_subject(*, old, new, actors)` and `lock_subject(*, subject)` are
+`subject_wallet_ids(*, subject, actors)`, `archived_wallet_ids(*, subject, actors)`, `lock_archived_wallet(*,
+wallet_id)`, `reassign_subject(*, old, new, actors)` and `lock_subject(*, subject)` are
 optional store methods, not members of the protocol, so `isinstance(store, Store)` does not depend on them. Without
 `transactions_for_object`, the engine function [`transactions_for_object`](#transactions-for-object) raises
-`UnsupportedOperationError`; without `archived_transactions_for_record`, [`is_reversed`](#is-reversed) does and
+`UnsupportedOperationError`; without `all_transactions_for_record`, [`is_reversed`](#is-reversed) does and
 [`unfulfill`](#unfulfill) reverses only live entries; without `restore_wallet`, `unfulfill` raises it when an entry to
 reverse is on an archived wallet; without `find_drained_wallets`,
 [`archive_expired_wallets`](#archive-expired-wallets) archives only expired wallets; without both
 `transactions_for_subject` and
 `subject_wallet_ids`, [`transactions_for_subject`](#transactions-for-subject) does; without `subject_wallet_ids` or the
-store's `reassign_subject`, [`reassign_subject`](#reassign-subject) does. Without `lock_subject`,
+store's `reassign_subject`, [`reassign_subject`](#reassign-subject) does, and without `archived_wallet_ids` or
+`lock_archived_wallet` it locks only live wallets. Without `lock_subject`,
 [`acquire_wallet`](#acquire-wallet) serialises through the membership lock. Every other function works. All stores
 shipped with the library implement them.
 

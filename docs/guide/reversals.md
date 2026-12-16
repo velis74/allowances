@@ -77,9 +77,9 @@ the same id, and writes the storno there:
 - A wallet whose validity has ended is archived again in the same unit of work, storno included. The ledger shows the
   reversal; the amount stays expired.
 
-Entries of archived wallets are read with the store's optional `archived_transactions_for_record`, and a wallet is
+Entries of archived wallets are read with the store's optional `all_transactions_for_record`, and a wallet is
 restored with its optional `restore_wallet` (both in every bundled store). A custom store without
-`archived_transactions_for_record` reverses only live entries; a store without `restore_wallet` raises
+`all_transactions_for_record` reverses only live entries; a store without `restore_wallet` raises
 `UnsupportedOperationError` when an entry to reverse is on an archived wallet, and writes nothing.
 
 ::: warning Reversing across a window boundary

@@ -11,8 +11,8 @@
   end below `-overdraft_limit` and then takes no further overdraft until its balance is back above the limit), and the
   emptied wallet is archived with its validity unchanged, so `unfulfill` of an earlier entry on it restores it.
   Windowed wallets, wallets with an `allotment`, wallets with a plan switch scheduled for later, and closed or expired
-  wallets are not settled and move unchanged. The live wallets of `new` are locked together with `old`'s, in one
-  `lock_wallets` call. Also in `allowances.sync` and the Django shortcuts.
+  wallets are not settled and move unchanged. The live wallets of `new` are locked together with `old`'s, in ascending
+  id. Also in `allowances.sync` and the Django shortcuts.
 - `acquire_wallet(store, subject, spec, *, source)` (also in `allowances.sync` and the Django shortcuts): the oldest
   wallet of `subject` valid now with the type and currency of `spec` and with `source`, or a wallet opened from `spec`.
   Concurrent calls for one subject return the same wallet. Works inside the caller's unit of work. Raises `ValueError`
@@ -27,15 +27,19 @@
 - Store port: optional method `lock_subject(*, subject)`, not a member of the `Store` protocol. `MemoryStore`, both
   Django stores and `AdormStore` implement it (the Django and adorm stores lock an `AllowancesLock` row per subject,
   created on first use). Without it `acquire_wallet` takes `lock_memberships()` instead.
-- Store port: optional methods `archived_transactions_for_record(*, record_guid)` (archived entries of a record with
-  their live ids; needed by `is_reversed`, read by `unfulfill`), `restore_wallet(*, wallet_id)` (moves an archived
-  wallet and its entries back to live storage under their ids; needed by `unfulfill` for an entry of an archived
-  wallet), `find_drained_wallets(*, idle_since)` (read by `archive_expired_wallets`) and
+- Store port: optional methods `all_transactions_for_record(*, record_guid)` (the live and the archived entries of a
+  record, archived ones with their live ids, read in one statement; needed by `is_reversed`, read by `unfulfill`),
+  `restore_wallet(*, wallet_id)` (moves an archived wallet and its entries back to live storage under their ids; needed
+  by `unfulfill` for an entry of an archived wallet), `find_drained_wallets(*, idle_since)` (read by
+  `archive_expired_wallets`), `archived_wallet_ids(*, subject, actors)` and `lock_archived_wallet(*, wallet_id)`
+  (`reassign_subject` locks archived wallets of `old` with them, so a concurrent reversal restores such a wallet under
+  `new`) and
   `transactions_for_subject(*, subject, kinds, since, until)` (one read for `transactions_for_subject`; without it the
   engine reads wallet by wallet through `subject_wallet_ids`). `MemoryStore`, both Django stores and `AdormStore`
   implement them.
 - `archive_expired_wallets(..., refund_window=DEFAULT_REFUND_WINDOW)`: also archives drained wallets (balance zero or
-  below, at least one ledger entry, no `reset_config`, `overdraft_limit`, `allotment` or scheduled plan switch) whose
+  below, at least one ledger entry, no `reset_config`, `overdraft_limit`, `allotment` or scheduled plan switch, a
+  `source` other than `"plan"`: a plan switch closes a plan wallet, and it is archived once expired) whose
   last ledger entry is `refund_window` or more before `at`. `DEFAULT_REFUND_WINDOW` (30 days) is exported by
   `allowances` and `allowances.sync`; the Django shortcuts take `refund_window=` and default to
   `settings.ALLOWANCES_REFUND_WINDOW`.
@@ -57,7 +61,9 @@
   of raising `WalletNotFoundError` or `InsufficientBalanceError`. The wallet is restored to live storage with its
   ledger; when it is still valid at the reversal it stays live and the refunded amount can be spent again, otherwise it
   is archived again with the storno. The check that a transfer's target still holds the amount uses the restored
-  wallet's balance.
+  wallet's balance. The record's live and archived entries are read in one statement and its wallets are taken one at a
+  time in ascending id (a live one locked, an archived one restored), so concurrent reversals, archival and fulfilments
+  over the same wallets neither skip nor repeat a storno nor deadlock.
 - `InsufficientBalanceError.result.modifier_applied` from `fulfill` is the applied modifier factor, as `peek` reports
   it, instead of always `None`.
 - `overdraft_limit` bounds the wallet's balance: the overdraft pass of `fulfill` and `peek` takes at most

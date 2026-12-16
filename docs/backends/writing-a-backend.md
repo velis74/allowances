@@ -69,31 +69,34 @@ and serves every engine function except [`transactions_for_object`](/api/core#tr
 `transactions_for_record`.
 
 ```python
-    async def archived_transactions_for_record(self, *, record_guid) -> list[Transaction]: ...
+    async def all_transactions_for_record(self, *, record_guid) -> tuple[list[Transaction], list[Transaction]]: ...
     async def restore_wallet(self, *, wallet_id) -> Wallet | None: ...
 ```
 
-`archived_transactions_for_record` returns every archived transaction of the record `record_guid`, stornos included,
-ordered by `(created_at, id)`, with the `id`, `wallet_id` and `storno_of_id` they had in live storage and
-`reversed_by_id` from the archived stornos (a storno is archived with the wallet of the entry it reverses).
-[`is_reversed`](/api/core#is-reversed) needs it and raises `UnsupportedOperationError` without it;
-[`unfulfill`](/api/core#unfulfill) without it reverses only live entries.
+`all_transactions_for_record` returns the live and the archived transactions of the record `record_guid`, stornos
+included, each list ordered by `(created_at, id)`, read in one statement (a `UNION ALL` of the live and the archive
+table): a transaction moved between the storages by a concurrent archival or restore is then in exactly one list, never
+in none. Archived transactions carry the `id`, `wallet_id` and `storno_of_id` they had in live storage; `reversed_by_id`
+comes from the record's stornos (a storno belongs to the record and the wallet of the entry it reverses). A live
+transaction whose wallet does not exist is left out. [`is_reversed`](/api/core#is-reversed) needs it and raises
+`UnsupportedOperationError` without it; [`unfulfill`](/api/core#unfulfill) without it reverses only live entries.
 
 `restore_wallet` moves the archived wallet `wallet_id` and its transactions back to live storage under the ids they had
 there (the storno links included), deletes the archived rows and returns the live wallet with `scheduled` empty;
-`None` when no archived wallet has that id. Concurrent calls for one wallet are serialised (the archived wallet row is
-locked): the later call waits and returns `None`. `unfulfill` calls it inside its unit of work, after `lock_wallets`,
-in ascending wallet id, and archives the wallet again when its validity has ended. Without it, `unfulfill` raises
-`UnsupportedOperationError` when an entry to reverse is on an archived wallet.
+`None` when no archived wallet has that id. It locks the archive row first, so a concurrent call for the wallet waits
+until the first one's unit of work ends and then returns `None`; when the first call archived the wallet again, the
+wallet has a new archive row, which the next call restores. `unfulfill` calls it inside its unit of work, in its
+ascending pass over the wallet ids, and archives the wallet again when its validity has ended. Without it, `unfulfill`
+raises `UnsupportedOperationError` when an entry to reverse is on an archived wallet.
 
 ```python
     async def find_drained_wallets(self, *, idle_since) -> list[Wallet]: ...
 ```
 
-Live wallets with `balance <= 0` and without `reset_config`, `overdraft_limit`, `allotment` and `scheduled` that hold
-at least one transaction, the newest of which is dated at or before `idle_since`; ordered by `(created_at, id)`.
-[`archive_expired_wallets`](/api/core#archive-expired-wallets) archives them (it calls it before and after locking
-them); without it, it archives only expired wallets.
+Live wallets with `balance <= 0`, a `source` other than `"plan"` and without `reset_config`, `overdraft_limit`,
+`allotment` and `scheduled` (`None` or empty) that hold at least one transaction, the newest of which is dated at or
+before `idle_since`; ordered by `(created_at, id)`. [`archive_expired_wallets`](/api/core#archive-expired-wallets)
+archives them (it calls it before and after locking them); without it, it archives only expired wallets.
 
 ```python
     async def transactions_for_subject(self, *, subject, kinds, since, until) -> list[Transaction]: ...
@@ -118,10 +121,22 @@ live wallet holding a transaction whose actor is `subject`; ascending, each once
 replaces `old` with `new` as the subject of every live and archived wallet and every modifier, and as member and as
 group of every membership; a membership that would then exist twice is deleted and the one `new` already had is kept.
 With `actors`, it replaces `old` with `new` as the actor of every live and archived transaction. The engine calls it
-inside a unit of work, after `lock_subject` for both subjects, `lock_memberships`, its own cycle check and
-`lock_wallets` over the ids `subject_wallet_ids` returned, with `old != new`. With `consolidate=True` the engine also
-locks the wallets of `new` and, before the call, settles and archives the consolidated wallets of `old` through the
-port's own methods.
+inside a unit of work, after `lock_subject` for both subjects, `lock_memberships`, its own cycle check and the locks of
+the wallets `subject_wallet_ids` and `archived_wallet_ids` returned, with `old != new`. With `consolidate=True` the
+engine also locks the live wallets of `new` and, before the call, settles and archives the consolidated wallets of
+`old` through the port's own methods.
+
+```python
+    async def archived_wallet_ids(self, *, subject, actors: bool) -> list[object]: ...
+    async def lock_archived_wallet(self, *, wallet_id) -> Wallet | None: ...
+```
+
+`archived_wallet_ids` returns the ids, as they were in live storage, of every archived wallet of `subject`, and with
+`actors` also of every archived wallet holding a transaction whose actor is `subject`; ascending, each once.
+`lock_archived_wallet` locks the archive row of the wallet `wallet_id` until the unit of work ends, as `restore_wallet`
+does, and returns the archived wallet; `None` when no archived wallet has that id. `reassign_subject` locks the
+archived wallets of `old` with them, in its ascending pass, so a concurrent `restore_wallet` waits for the merge and
+restores the wallet under `new`; without them it locks only live wallets.
 
 ```python
     async def lock_subject(self, *, subject) -> None: ...
@@ -181,9 +196,11 @@ Without it, two concurrent calls each read a balance of 10, each spend 10, and t
 configured. Single-threaded tests do not detect this.
 
 **Lock order.** `lock_wallets(wallet_ids)` locks the given live wallets in ascending id order and returns their
-current state in that order; a duplicated id comes back once, archived and unknown ids are left out. The engine passes
-every wallet an operation uses in one call and locks no further wallet afterwards, so a backend that takes the locks in
-that order cannot deadlock two operations against each other. Wallet ids of one store must be mutually comparable. On
+current state in that order; a duplicated id comes back once, archived and unknown ids are left out. The engine locks
+the wallets of an operation in ascending id, so a backend that takes the locks in that order cannot deadlock two
+operations against each other: most operations pass every wallet they use in one call; `unfulfill` and
+`reassign_subject` lock one wallet per call, and lock an archived wallet in its place in that order through its archive
+row (`restore_wallet`, `lock_archived_wallet`). Wallet ids of one store must be mutually comparable. On
 a relational store this is `SELECT ... WHERE id IN (...) ORDER BY id FOR UPDATE`. `attach_object` and
 `reassign_subject` lock the transactions they change in ascending id before changing them (`ORDER BY id FOR NO KEY
 UPDATE`): an `UPDATE` alone locks its rows in scan order, and two of them over the same rows in different orders
@@ -214,7 +231,7 @@ refund twice. PostgreSQL and SQLite enforce it with a partial unique index; the 
 
 **`archive_wallet` deletes the live rows.** It copies the wallet and its transactions to the store's archive, then
 removes them. The archive format is up to the store; the core names no archive type. It keeps the ids of the wallet
-and its transactions, which `archived_transactions_for_record` and `restore_wallet` return. When reversing entries
+and its transactions, which `all_transactions_for_record` and `restore_wallet` return. When reversing entries
 reference the entries they reverse, the reversing rows are deleted first.
 
 **`create_transaction` takes an explicit `at`.** Store it as `created_at` instead of the current time; sliding
