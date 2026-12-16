@@ -7,30 +7,43 @@
 - `reassign_subject(..., consolidate=False)`: with `consolidate=True` a wallet of `old` valid now is settled into the
   oldest wallet of `new` valid now with the same wallet type, currency, `source`, `overdraft_limit` and `valid_until`:
   its balance, negative too, moves there as a pair of `TRANSFER` entries under one fulfilment record with the actor
-  `new` (a target that becomes negative gets `first_overdraft_at`), and the emptied wallet ends now and is archived.
+  `new` (a target that becomes negative keeps the earlier `first_overdraft_at` of the two wallets, or gets now; it may
+  end below `-overdraft_limit` and then takes no further overdraft until its balance is back above the limit), and the
+  emptied wallet ends now and is archived.
   Windowed wallets, wallets with an `allotment`, wallets with a plan switch scheduled for later, and closed or expired
   wallets are not settled and move unchanged. The live wallets of `new` are locked together with `old`'s, in one
   `lock_wallets` call. Also in `allowances.sync` and the Django shortcuts.
 - `acquire_wallet(store, subject, spec, *, source)` (also in `allowances.sync` and the Django shortcuts): the oldest
   wallet of `subject` valid now with the type and currency of `spec` and with `source`, or a wallet opened from `spec`.
-  Concurrent calls for one subject return the same wallet. Works inside the caller's unit of work.
+  Concurrent calls for one subject return the same wallet. Works inside the caller's unit of work. Raises `ValueError`
+  when `spec.valid_until` is not in the future.
 - `transactions_for_wallet(store, wallet_id, *, since=None, until=None)`,
   `transactions_for_subject(store, subject, *, kinds=None, since=None, until=None)` and
   `is_reversed(store, guid, *, lock=False)` (with `allowances.sync` twins and Django shortcuts): read a wallet's or a
-  subject's ledger without pairing stornos by hand, and check, optionally under the record lock, whether every live
-  entry under a guid has been reversed.
+  subject's ledger without pairing stornos by hand, and check, optionally under the record lock, whether every entry
+  under a guid, live or archived, has been reversed. An entry of a wallet archived before its reversal (drained,
+  expired or consolidated) keeps its record unreversed.
 - `Transaction.reversed_by_id`: the id of the storno that reverses the entry. The bundled stores fill it on every entry
   they read, in the same query. A custom store that leaves it `None` shows no entry as reversed.
 - Store port: optional method `lock_subject(*, subject)`, not a member of the `Store` protocol. `MemoryStore`, both
   Django stores and `AdormStore` implement it (the Django and adorm stores lock an `AllowancesLock` row per subject,
   created on first use). Without it `acquire_wallet` takes `lock_memberships()` instead.
-- `reassign_subject` locks both subjects (`lock_subject`) after the membership lock and before its wallets, so an
-  `acquire_wallet` for either subject waits for the merge.
+- Store port: optional methods `has_unreversed_archived_entries(*, record_guid)` (needed by `is_reversed`) and
+  `transactions_for_subject(*, subject, kinds, since, until)` (one read for `transactions_for_subject`; without it the
+  engine reads wallet by wallet through `subject_wallet_ids`). `MemoryStore`, both Django stores and `AdormStore`
+  implement them.
+- `reassign_subject` locks both subjects (`lock_subject`, ascending `str(subject)`) before the membership lock and its
+  wallets, so an `acquire_wallet` for either subject waits for the merge and a unit of work that calls `acquire_wallet`
+  and then `add_member` does not deadlock with it. The lock order across subjects, the membership lock, fulfilment
+  records, wallets and ledger entries is documented as one global order (API reference, "Lock order").
 
 ### Fixed
 
 - `InsufficientBalanceError.result.modifier_applied` from `fulfill` is the applied modifier factor, as `peek` reports
   it, instead of always `None`.
+- `overdraft_limit` bounds the wallet's balance: the overdraft pass of `fulfill` and `peek` takes at most
+  `balance + overdraft_limit`. Before, every call could take the full limit again and leave the balance below
+  `-overdraft_limit`.
 
 ## 0.5.2 — 2026-12-07
 
