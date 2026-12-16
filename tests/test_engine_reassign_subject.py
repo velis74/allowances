@@ -9,7 +9,7 @@ import allowances
 import allowances.sync
 
 from allowances.backends import MemoryStore
-from allowances.errors import MembershipCycleError, UnsupportedOperationError
+from allowances.errors import InsufficientBalanceError, MembershipCycleError, UnsupportedOperationError
 from allowances.types import ObjectRef, SubjectRef, TransactionKind, WalletType
 from allowances.windows import utcnow
 from tests.api import (
@@ -49,13 +49,14 @@ DEVICE = SubjectRef("device", 1)
 EMAIL = ObjectRef("mail.message", 1001)
 
 
-def _provider():
+def _provider(overdraft=False):
     return provider_with(
         features={
             "send_email": {
                 "consumable": {"currencies": ["credits"]},
                 "subjects": {"user", "team"},
                 "fulfillment_order": [("consumable", "user"), ("consumable", "team")],
+                "overdraft": overdraft,
             }
         },
         currencies=CREDITS,
@@ -323,6 +324,23 @@ async def test_a_fulfilment_drawn_from_a_consolidated_wallet_is_not_refunded(sto
     await unfulfill(store, result.guid)
 
     assert {w.id: w.balance for w in await wallets_for_subject(raw(store), NEW)} == {target.id: Decimal("9")}
+
+
+async def test_a_consolidated_debt_beyond_the_overdraft_limit_is_kept_and_refuses_further_overdraft(store):
+    limit = _credits(overdraft_limit=Decimal("100"))
+    target = await open_wallet(store, NEW, balance="-80", **limit)
+    await open_wallet(store, OLD, balance="-50", **limit)
+    provider = _provider(overdraft=True)
+
+    await reassign_subject(store, OLD, NEW, consolidate=True)
+
+    assert {w.id: w.balance for w in await wallets_for_subject(raw(store), NEW)} == {target.id: Decimal("-130")}
+    with pytest.raises(InsufficientBalanceError):
+        await fulfill(store, "send_email", 1, {"user": NEW}, provider)
+    await credit(store, target.id, "31")
+    await fulfill(store, "send_email", 1, {"user": NEW}, provider)
+    with pytest.raises(InsufficientBalanceError):
+        await fulfill(store, "send_email", 1, {"user": NEW}, provider)
 
 
 class _StoreWithoutReassign:

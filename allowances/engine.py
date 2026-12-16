@@ -283,7 +283,8 @@ async def _consume(
             # Only wallets that were given an explicit overdraft limit take part in the second pass.
             if wallet.overdraft_limit is None:
                 continue
-            capacity = max(balance, Decimal("0")) + wallet.overdraft_limit
+            # The limit bounds the balance, not each call: a wallet already in debt has only the rest of it.
+            capacity = balance + wallet.overdraft_limit
         else:
             capacity = max(balance, Decimal("0"))
         if capacity <= 0:

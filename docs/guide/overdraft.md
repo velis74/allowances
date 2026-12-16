@@ -31,13 +31,23 @@ negative.
 
 **Second pass:** only if part of the amount is still uncovered *and* the feature has `overdraft: True`. This pass
 visits the same wallets in the same order, skips any with `overdraft_limit=None`, and lets each contribute up to
-`max(balance, 0) + overdraft_limit`, minus what the first pass already took from it.
+`balance + overdraft_limit`, minus what the first pass already took from it. The limit bounds the balance, not each
+call: no `fulfill` takes a wallet below `-overdraft_limit`.
 
 A wallet holding 5 with a limit of 3 can therefore fund 8 in total, and a request for 7 produces two entries — `-5`
-from the first pass and `-2` from the second — leaving the balance at `-2`.
+from the first pass and `-2` from the second — leaving the balance at `-2`. A following request can take 1 more from
+it, down to `-3`.
 
 Every positive balance in the order is used before any wallet goes below zero: with an empty user wallet and a funded
 team wallet, the team wallet pays.
+
+## Below the limit
+
+A balance can lie below `-overdraft_limit` without a `fulfill`:
+[consolidation](/guide/merging-subjects#consolidating-wallets) settles the full balance of a merged subject's wallet,
+debt included, into a wallet with the same limit, and two debts add up. Such a wallet contributes nothing to the
+overdraft pass until a `credit`, a `transfer` to it or a plan switch brings its balance above `-overdraft_limit`; what
+no other wallet covers is refused (`InsufficientBalanceError`, or not granted with `allow_partial`).
 
 ## Recording it
 

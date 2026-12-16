@@ -186,6 +186,14 @@ async def test_overdraft_makes_a_second_pass_over_wallets_with_headroom(store, a
     assert result.satisfied is True
     assert [t.amount for t in result.transactions] == [Decimal("-5"), Decimal("-2")]
 
+    # The limit bounds the balance: a wallet already in debt funds only the rest of it.
+    result = await fulfill(store, "send_email", 3, {"device": alice}, provider, allow_partial=True)
+
+    assert result.granted == Decimal("1")
+    assert (await store.get_wallet(wallet.id)).balance == Decimal("-3")
+    with pytest.raises(InsufficientBalanceError):
+        await fulfill(store, "send_email", 1, {"device": alice}, provider)
+
 
 async def test_without_the_overdraft_flag_a_limit_is_never_used(store, alice):
     wallet = await open_wallet(store, alice, balance="5", overdraft_limit=Decimal("3"))

@@ -319,8 +319,9 @@ subjects](/guide/merging-subjects).
   too) and ledger entries unchanged. No ledger entry is written.
 - With `consolidate=True`, a wallet of `old` valid now is first settled into the oldest wallet of `new` valid now of the
   same wallet type, currency, `source`, `overdraft_limit` and `valid_until`: its balance, negative too, moves there as a
-  pair of `TRANSFER` entries with the actor `new`, and the emptied wallet is archived. Windowed wallets, wallets with an
-  `allotment` and wallets with a plan switch scheduled for later are not settled. See [Consolidating
+  pair of `TRANSFER` entries with the actor `new` (the target may end below `-overdraft_limit`), and the emptied wallet
+  is archived. Windowed wallets, wallets with an `allotment` and wallets with a plan switch scheduled for later are not
+  settled. See [Consolidating
   wallets](/guide/merging-subjects#consolidating-wallets).
 - Every modifier of `old` applies to `new`.
 - Every membership names `new` instead of `old`, as member and as group; a membership `new` already has is kept once.
