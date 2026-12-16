@@ -24,7 +24,7 @@ duplicate_user.delete()
 
 | Bound to `old` | After the merge |
 |---|---|
-| Wallets, live (open or closed) and archived | Held by `new`, with the same id, balance and ledger entries |
+| Wallets, live (open or closed) and archived | Held by `new`, with the same id, balance and ledger entries; a [consolidated](#consolidating-wallets) wallet is emptied and archived first |
 | Modifiers | Apply to `new` |
 | Memberships with `old` as member or as group | Name `new`; a membership `new` already has is kept once |
 | Ledger entries with `actor` `old`, live and archived (`actors=True`) | `actor` is `new` |
@@ -92,10 +92,11 @@ A merge whose memberships would form a cycle raises `MembershipCycleError` and c
 
 ## Concurrent operations
 
-`reassign_subject` runs in one unit of work. It locks both subjects (`lock_subject`), takes the membership lock
-(`Store.lock_memberships()`), then locks
-every live wallet of `old`, with `actors=True` every live wallet holding an entry whose actor is `old`, and with
-`consolidate=True` every live wallet of `new`, in one `Store.lock_wallets` call, in ascending id, the
+`reassign_subject` runs in one unit of work. It locks `old` and `new` (`lock_subject`, in ascending `str(subject)`),
+so an `acquire_wallet` for either subject waits for the merge, and takes the membership lock
+(`Store.lock_memberships()`). Then it locks every live wallet of `old`, with `actors=True` every live wallet holding an
+entry whose actor is `old`, and with `consolidate=True` every live wallet of `new`, in one `Store.lock_wallets` call, in
+ascending id, the
 [lock order](/api/core#lock-order) of every other operation:
 
 - An operation that holds one of those wallets (`credit`, `fulfill`, `transfer`, `unfulfill`, `close_wallet`, archival)

@@ -307,6 +307,11 @@ archival. `TransactionArchive` keeps `actor_type`, `actor_id` and `metadata`.
 for one subject. The store creates a missing row, so the table has a row for every subject those functions locked. It
 holds no data.
 
+The library never deletes a `"subject:..."` row: the table grows by one short row per subject that `acquire_wallet` or
+`reassign_subject` has locked, the merged `old` subject included, and no other table references it. Deleting rows,
+for example of subjects that no longer exist, is safe at any time: a delete waits for a unit of work that holds the
+row, and the next lock of that subject creates it again.
+
 ## Settings
 
 ```python

@@ -184,7 +184,8 @@ also resolved by a retry. On SQLite, which has no `FOR UPDATE`, the `IMMEDIATE` 
 them and no row is used.
 
 `lock_subject` locks one `AllowancesLock` row per subject (`"subject:<type>:<id>"`) the same way, created on its first
-use, so two concurrent `acquire_wallet` calls for one subject cannot both find no wallet and open one each.
+use, so two concurrent `acquire_wallet` calls for one subject cannot both find no wallet and open one each. The rows
+are not deleted; see [`AllowancesLock`](/api/django#allowanceslock).
 
 ## SQLite
 

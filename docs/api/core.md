@@ -323,7 +323,8 @@ Moves everything bound to `old` to `new`, for one person or entity recorded as t
 subjects](/guide/merging-subjects).
 
 - Every wallet held by `old`, live (open or closed) and archived, is held by `new`, with its id, balance (a negative one
-  too) and ledger entries unchanged. No ledger entry is written.
+  too) and ledger entries unchanged, except the wallets consolidated with `consolidate=True` (below). Without
+  `consolidate=True` no ledger entry is written.
 - With `consolidate=True`, a wallet of `old` valid now is first settled into the oldest wallet of `new` valid now of the
   same wallet type, currency, `source`, `overdraft_limit` and `valid_until`: its balance, negative too, moves there as a
   pair of `TRANSFER` entries with the actor `new` (the target may end below `-overdraft_limit`), and the emptied wallet
@@ -339,12 +340,12 @@ direct or transitive group of `new`, or the other way round), and `UnsupportedOp
 implement the optional `subject_wallet_ids` and `reassign_subject` (see [Store](#store)). Nothing is changed when it
 raises.
 
-Runs in one unit of work: it locks `old` and `new` (`lock_subject`), takes the membership lock
-(`Store.lock_memberships()`), then locks the live wallets of
-`old`, with `actors=True` the live wallets holding an entry whose actor is `old`, and with `consolidate=True` the live
-wallets of `new`, in one `Store.lock_wallets` call, then moves the rows. An operation that holds one of those wallets completes
-first and its effect is moved with the wallet; one that reaches them later waits, then works on the moved wallets. A
-wallet or ledger entry of `old` committed after the merge has updated the rows stays with `old`; see [Concurrent
+Runs in one unit of work: it locks `old` and `new` with `lock_subject` (in ascending `str(subject)`), takes the
+membership lock (`Store.lock_memberships()`), then locks the live wallets of `old`, with `actors=True` the live wallets
+holding an entry whose actor is `old`, and with `consolidate=True` the live wallets of `new`, in one
+`Store.lock_wallets` call, then moves the rows. An operation that holds one of those wallets completes first and its
+effect is moved with the wallet; one that reaches them later waits, then works on the moved wallets. A wallet or ledger
+entry of `old` committed after the merge has updated the rows stays with `old`; see [Concurrent
 operations](/guide/merging-subjects#concurrent-operations).
 
 ### `effective_balance`
@@ -556,7 +557,7 @@ shipped with the library implement them.
 The synchronous API; see [Synchronous API](/guide/synchronous).
 
 Every engine function above, with the same name, signature and docstring, as a plain function that returns what the
-coroutine returns: `add_member`, `adjust_wallet`, `archive_expired_wallets`, `attach`, `cancel_scheduled_switch`,
+coroutine returns: `acquire_wallet`, `add_member`, `adjust_wallet`, `archive_expired_wallets`, `attach`, `cancel_scheduled_switch`,
 `close_wallet`, `consumed`, `credit`, `effective_allowances`, `effective_balance`,
 `find_unattached_fulfillment_records`, `fulfill`, `groups_of`, `is_reversed`, `open_wallet`, `peek`, `plan_switch`,
 `reassign_subject`, `remove_member`, `transactions_for_object`, `transactions_for_subject`, `transactions_for_wallet`,
