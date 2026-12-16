@@ -1,5 +1,6 @@
 """``reassign_subject``: merging a duplicated subject into another moves its wallets, memberships, modifiers and actors."""
 
+from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
 
@@ -341,6 +342,19 @@ async def test_a_consolidated_debt_beyond_the_overdraft_limit_is_kept_and_refuse
     await fulfill(store, "send_email", 1, {"user": NEW}, provider)
     with pytest.raises(InsufficientBalanceError):
         await fulfill(store, "send_email", 1, {"user": NEW}, provider)
+
+
+async def test_a_consolidated_debt_keeps_the_earlier_first_overdraft_at(store):
+    now = utcnow()
+    target = await open_wallet(store, NEW, balance="-10", **_credits(overdraft_limit=Decimal("100")))
+    source = await open_wallet(store, OLD, balance="-50", **_credits(overdraft_limit=Decimal("100")))
+    await store.save_wallet(replace(target, first_overdraft_at=now - timedelta(days=1)))
+    await store.save_wallet(replace(source, first_overdraft_at=now - timedelta(days=30)))
+
+    await reassign_subject(store, OLD, NEW, consolidate=True)
+
+    (merged,) = await wallets_for_subject(raw(store), NEW)
+    assert (merged.balance, merged.first_overdraft_at) == (Decimal("-60"), now - timedelta(days=30))
 
 
 class _StoreWithoutReassign:

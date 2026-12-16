@@ -48,9 +48,10 @@ A wallet of `old` is settled when it and a wallet of `new` are both valid now an
 `TRANSFER` entries under one fulfilment record, with the actor `new`: a debt of `old` reduces `new`'s balance and may
 make it negative, also below `-overdraft_limit`. The settlement merges existing debt and is not limited by the
 `overdraft_limit`; a later `fulfill` takes nothing from that wallet in the [overdraft
-pass](/guide/overdraft#below-the-limit) until its balance is above `-overdraft_limit` again. A target that becomes
-negative gets `first_overdraft_at` (the settled wallet's, or now) unless it has one. The emptied wallet ends now
-(`valid_until`) and is archived, and its archive is held by `new`. Grant wallets are settled like consumable ones.
+pass](/guide/overdraft#below-the-limit) until its balance is above `-overdraft_limit` again. A target that is negative
+after the settlement has `first_overdraft_at` the earlier of its own and the settled wallet's, or now when neither has
+one. The emptied wallet ends now (`valid_until`) and is archived, and its archive is held by `new`. Grant wallets are
+settled like consumable ones.
 
 - Several wallets of `old` of one kind are all settled into the same wallet of `new`.
 - When `new` holds several wallets of that kind, the oldest one (by `(created_at, id)`) receives them; the others stay

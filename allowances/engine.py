@@ -1471,8 +1471,9 @@ async def _consolidate(store: Store, old: SubjectRef, new: SubjectRef, locked: d
                 )
             balance = target.balance + source.balance
             first_overdraft = target.first_overdraft_at
-            if first_overdraft is None and balance < 0:
-                first_overdraft = source.first_overdraft_at or at
+            if balance < 0:
+                dates = [d for d in (target.first_overdraft_at, source.first_overdraft_at) if d is not None]
+                first_overdraft = min(dates, default=at)
             target = replace(target, balance=balance, first_overdraft_at=first_overdraft)
             await store.save_wallet(target)
             targets[index] = target
