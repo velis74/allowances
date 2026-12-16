@@ -87,7 +87,8 @@ A merge whose memberships would form a cycle raises `MembershipCycleError` and c
 
 ## Concurrent operations
 
-`reassign_subject` runs in one unit of work. It takes the membership lock (`Store.lock_memberships()`), then locks
+`reassign_subject` runs in one unit of work. It locks both subjects (`lock_subject`), takes the membership lock
+(`Store.lock_memberships()`), then locks
 every live wallet of `old`, with `actors=True` every live wallet holding an entry whose actor is `old`, and with
 `consolidate=True` every live wallet of `new`, in one `Store.lock_wallets` call, in ascending id, the
 [lock order](/api/core#lock-order) of every other operation:

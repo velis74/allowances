@@ -21,7 +21,8 @@ lock states this limitation in its documentation.
 :meth:`Store.lock_wallets` call, before reading the balances it relies on, and locks no further
 wallet afterwards. ``lock_wallets`` takes the locks in ascending wallet id, so two operations never
 wait for each other in a cycle. Wallet ids of one store must therefore be mutually comparable.
-A fulfilment record is locked before its wallets, and a subject (``lock_subject``) before any wallet.
+A subject (``lock_subject``, ascending ``str(subject)``) is locked before the membership lock (``lock_memberships``),
+both before a fulfilment record, and a fulfilment record before its wallets.
 ``attach_object`` and ``reassign_subject`` lock the transactions they change in ascending id before changing them.
 
 **Execution.** Every method except ``unit_of_work`` is a coroutine function; ``unit_of_work`` returns an
@@ -55,14 +56,15 @@ nothing: ``acquire_wallet`` takes ``lock_memberships`` instead.
     Replace ``old`` with ``new`` as the subject of every live and archived wallet and every modifier, and as member
     and as group of every membership; a membership that would then exist twice is deleted, the one ``new`` already
     had is kept. With ``actors``, replace ``old`` with ``new`` as the actor of every live and archived transaction.
-    The engine calls it inside a unit of work, after ``lock_memberships``, a cycle check and ``lock_wallets`` of the
-    ids ``subject_wallet_ids`` returned (with consolidation also for ``new``, whose matching wallets have then received
-    the balances of ``old``'s archived ones); ``old`` and ``new`` differ and their merged memberships form no cycle.
+    The engine calls it inside a unit of work, after ``lock_subject`` for both subjects, ``lock_memberships``, a cycle
+    check and ``lock_wallets`` of the ids ``subject_wallet_ids`` returned (with consolidation also for ``new``, whose
+    matching wallets have then received the balances of ``old``'s archived ones); ``old`` and ``new`` differ and their
+    merged memberships form no cycle.
 
 ``async def lock_subject(self, *, subject: SubjectRef) -> None``
     Serialise operations on ``subject`` until the unit of work ends. Used by :func:`allowances.engine.acquire_wallet`,
-    before it locks any wallet, and by :func:`allowances.engine.reassign_subject` for both subjects, after
-    ``lock_memberships`` and before its wallets, in ascending ``str(subject)``. Without it ``acquire_wallet`` takes
+    before it locks any wallet, and by :func:`allowances.engine.reassign_subject` for both subjects, before
+    ``lock_memberships`` and its wallets, in ascending ``str(subject)``. Without it ``acquire_wallet`` takes
     ``lock_memberships`` instead.
 """
 

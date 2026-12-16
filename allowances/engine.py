@@ -1503,9 +1503,8 @@ async def reassign_subject(
     if wallet_ids is None or reassign is None:
         raise UnsupportedOperationError(f"{type(store).__name__} does not implement reassign_subject")
     async with store.unit_of_work():
+        await _lock_subjects(store, [old, new])
         await store.lock_memberships()
-        if getattr(store, "lock_subject", None) is not None:
-            await _lock_subjects(store, [old, new])
         if await _merge_forms_cycle(store, old, new):
             raise MembershipCycleError(f"{old} cannot be merged into {new}: their memberships would form a cycle")
         ids = await wallet_ids(subject=old, actors=actors)

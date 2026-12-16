@@ -49,7 +49,8 @@ Code comments state each rule where it applies; this section lists the main ones
 - **Append-only ledger with storno.** A reversal is a new storno entry; no ledger entry is edited.
 - **Sliding windows without reset jobs.** A windowed balance is the allotment plus the ledger entries inside the
   current window.
-- **One global lock order.** Every operation locks all the wallets it uses in one call, in ascending id order.
+- **One global lock order.** Subjects, then the membership lock, then wallets: every operation locks all the wallets it
+  uses in one call, in ascending id order.
 - **Membership expansion.** A subject draws on the wallets of every group it belongs to, after its own; cycles are
   rejected on write.
 - **Permissions as rate-0 grants.** A right is a grant wallet at conversion rate 0; each use is a zero-amount ledger

@@ -130,8 +130,8 @@ opened from `spec`, valid from now, as by `open_wallet`. The other fields of `sp
 Runs in a unit of work, also inside the caller's. It first locks `subject` with the store's optional `lock_subject`, so
 concurrent calls for one subject run one after another and return the same wallet; a store without `lock_subject`
 takes the membership lock instead (`Store.lock_memberships()`), which serialises them with every other such call and
-every membership change. In a unit of work that locks wallets, call it before locking them (see [Lock
-order](#lock-order)).
+every membership change. In a unit of work of the caller, call it before membership changes and before anything that
+locks wallets (see [Lock order](#lock-order)).
 
 ### `credit`
 
@@ -331,7 +331,8 @@ direct or transitive group of `new`, or the other way round), and `UnsupportedOp
 implement the optional `subject_wallet_ids` and `reassign_subject` (see [Store](#store)). Nothing is changed when it
 raises.
 
-Runs in one unit of work: it takes the membership lock (`Store.lock_memberships()`), then locks the live wallets of
+Runs in one unit of work: it locks `old` and `new` (`lock_subject`), takes the membership lock
+(`Store.lock_memberships()`), then locks the live wallets of
 `old`, with `actors=True` the live wallets holding an entry whose actor is `old`, and with `consolidate=True` the live
 wallets of `new`, in one `Store.lock_wallets` call, then moves the rows. An operation that holds one of those wallets completes
 first and its effect is moved with the wallet; one that reaches them later waits, then works on the moved wallets. A
@@ -373,14 +374,24 @@ Locks nothing and writes nothing; like `peek`, it reserves nothing.
 ### Lock order
 
 `fulfill`, `unfulfill`, `transfer`, `close_wallet`, `plan_switch`, `cancel_scheduled_switch`,
-`archive_expired_wallets` and `reassign_subject` lock every wallet they use in one `Store.lock_wallets` call, which
-takes the locks in ascending wallet id, before reading the balances they rely on, and lock no further wallet
-afterwards. `credit` and `adjust_wallet` lock their one wallet with `get_wallet(..., lock=True)`. `acquire_wallet` and
-`reassign_subject` lock subjects (`lock_subject`, in ascending `str(subject)`) before any wallet, and `reassign_subject`
-takes the membership lock before them; `acquire_wallet` takes no other lock. A fulfilment record
-is locked before its wallets. `reassign_subject` takes the membership lock before its wallets; no operation takes the
-membership lock after a wallet. `attach` and `reassign_subject` lock the ledger entries they change in ascending id,
-after any wallet they lock; no operation locks a wallet after a ledger entry.
+Every operation takes its locks in one global order:
+
+1. subjects (`lock_subject`), in ascending `str(subject)`: `acquire_wallet` and `reassign_subject`;
+2. the membership lock (`Store.lock_memberships()`): `add_member`, `remove_member`, `reassign_subject`, and
+   `acquire_wallet` on a store without `lock_subject`;
+3. a fulfilment record;
+4. wallets: `fulfill`, `unfulfill`, `transfer`, `close_wallet`, `plan_switch`, `cancel_scheduled_switch`,
+   `archive_expired_wallets` and `reassign_subject` lock every wallet they use in one `Store.lock_wallets` call, which
+   takes the locks in ascending wallet id, before reading the balances they rely on, and lock no further wallet
+   afterwards; `credit` and `adjust_wallet` lock their one wallet with `get_wallet(..., lock=True)`;
+5. ledger entries: `attach` and `reassign_subject` lock the entries they change in ascending id.
+
+No operation takes a lock of an earlier step after one of a later step. Several calls in one unit of work of the
+caller hold their locks until it ends, so the caller keeps the same order across them: `acquire_wallet` before
+`add_member` or `remove_member` and before any call that locks wallets, and `acquire_wallet` for two subjects in
+ascending `str(subject)`. A unit of work that calls `add_member` and then `acquire_wallet`, or `fulfill` and then
+`acquire_wallet`, can wait in a cycle with a concurrent `reassign_subject` or `acquire_wallet`; the database aborts one
+of them with a deadlock error.
 
 The row update of `reassign_subject` also locks every wallet of `old` committed after its `lock_wallets` call. Such a
 wallet has a higher id than the locked ones unless its id was assigned before theirs and it committed later. Only then

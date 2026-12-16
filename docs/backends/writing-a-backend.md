@@ -80,9 +80,10 @@ live wallet holding a transaction whose actor is `subject`; ascending, each once
 replaces `old` with `new` as the subject of every live and archived wallet and every modifier, and as member and as
 group of every membership; a membership that would then exist twice is deleted and the one `new` already had is kept.
 With `actors`, it replaces `old` with `new` as the actor of every live and archived transaction. The engine calls it
-inside a unit of work, after `lock_memberships`, its own cycle check and `lock_wallets` over the ids
-`subject_wallet_ids` returned, with `old != new`. With `consolidate=True` the engine also locks the wallets of `new`
-and, before the call, settles and archives the consolidated wallets of `old` through the port's own methods.
+inside a unit of work, after `lock_subject` for both subjects, `lock_memberships`, its own cycle check and
+`lock_wallets` over the ids `subject_wallet_ids` returned, with `old != new`. With `consolidate=True` the engine also
+locks the wallets of `new` and, before the call, settles and archives the consolidated wallets of `old` through the
+port's own methods.
 
 ```python
     async def lock_subject(self, *, subject) -> None: ...
@@ -90,10 +91,11 @@ and, before the call, settles and archives the consolidated wallets of `old` thr
 
 Serialise operations on `subject` until the unit of work ends: a second unit of work that locks the same subject waits,
 one that locks another subject does not. [`acquire_wallet`](/api/core#acquire-wallet) calls it before it looks the
-subject's wallet up, and `reassign_subject` for both subjects after `lock_memberships`, in ascending `str(subject)`;
-neither has locked a wallet yet. On a relational store this is a row lock on a row per subject (the bundled stores lock
-an `AllowancesLock` row) or an advisory lock. Without it `acquire_wallet` takes `lock_memberships()` instead, which
-serialises every `acquire_wallet` and membership change of the store; nothing else changes.
+subject's wallet up, and `reassign_subject` for both subjects before `lock_memberships`, in ascending `str(subject)`;
+neither has taken the membership lock or locked a wallet yet. On a relational store this is a row lock on a row per
+subject (the bundled stores lock an `AllowancesLock` row) or an advisory lock. Without it `acquire_wallet` takes
+`lock_memberships()` instead, which serialises every `acquire_wallet` and membership change of the store; nothing else
+changes.
 
 ## Execution
 
@@ -147,7 +149,10 @@ that order cannot deadlock two operations against each other. Wallet ids of one 
 a relational store this is `SELECT ... WHERE id IN (...) ORDER BY id FOR UPDATE`. `attach_object` and
 `reassign_subject` lock the transactions they change in ascending id before changing them (`ORDER BY id FOR NO KEY
 UPDATE`): an `UPDATE` alone locks its rows in scan order, and two of them over the same rows in different orders
-deadlock.
+deadlock. Across lock kinds the engine keeps one order: subjects (`lock_subject`; two subjects in one unit of work in
+ascending `str(subject)`), the membership lock, a fulfilment record, wallets, ledger entries ([Lock
+order](/api/core#lock-order)). The store takes each lock when the engine asks for it and adds no lock of its own that
+another operation could hold in the opposite order.
 
 ## Further requirements
 
