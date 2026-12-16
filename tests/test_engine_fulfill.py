@@ -243,6 +243,17 @@ async def test_the_smallest_modifier_wins(store, alice, provider):
     assert (await store.get_wallet(wallet.id)).balance == Decimal("7.5")  # 10 - 5 × 0.5
 
 
+async def test_a_refused_request_reports_the_applied_modifier(store, alice, provider):
+    await open_wallet(store, alice, balance="2")
+    await add_modifier(store, subject=alice, feature="send_email", factor="0.5")
+
+    with pytest.raises(InsufficientBalanceError) as exc_info:
+        await fulfill(store, "send_email", 5, {"device": alice}, provider)
+
+    assert exc_info.value.result.modifier_applied == Decimal("0.5")
+    assert exc_info.value.result.granted == Decimal("4")
+
+
 async def test_an_expired_modifier_is_ignored(store, alice, provider):
     wallet = await open_wallet(store, alice, balance="10")
     now = utcnow()

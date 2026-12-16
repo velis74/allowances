@@ -311,6 +311,11 @@ async def _modifier_factor(store: Store, feature: str, subjects: list[SubjectRef
     return min(factors) if factors else Decimal("1")
 
 
+def _applied(factor: Decimal) -> Decimal | None:
+    """``FulfillmentResult.modifier_applied`` for ``factor``: ``None`` when no modifier changed the cost."""
+    return factor if factor != Decimal("1") else None
+
+
 async def _plan(
     store: Store,
     feature_def: FeatureDefinition,
@@ -424,7 +429,7 @@ async def peek(
         satisfied=remaining <= 0,
         transactions=[],
         guid=None,
-        modifier_applied=factor if factor != Decimal("1") else None,
+        modifier_applied=_applied(factor),
     )
 
 
@@ -484,7 +489,7 @@ async def fulfill(
                     satisfied=False,
                     transactions=[],
                     guid=record.guid,
-                    modifier_applied=None,
+                    modifier_applied=_applied(factor),
                 )
             )
 
@@ -531,7 +536,7 @@ async def fulfill(
             satisfied=satisfied,
             transactions=created,
             guid=record.guid,
-            modifier_applied=factor if factor != Decimal("1") else None,
+            modifier_applied=_applied(factor),
         )
 
 
