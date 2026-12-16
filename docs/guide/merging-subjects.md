@@ -56,10 +56,10 @@ like consumable ones.
 - Several wallets of `old` of one kind are all settled into the same wallet of `new`.
 - When `new` holds several wallets of that kind, the oldest one (by `(created_at, id)`) receives them; the others stay
   as they are.
-- Not settled, and moved unchanged: windowed wallets (their balance is a per-window allotment), wallets with an
-  `allotment` (a plan switch adjusts them), wallets with a plan switch scheduled for a later date, closed and expired
-  wallets, and wallets without a wallet of the same kind at `new`. Two such wallets of `old` are not merged with each
-  other.
+- Not settled, and moved unchanged: plan wallets (`source == "plan"`; the next [plan
+  switch](/guide/plans-and-archival#plan-switch) of `new` closes them), windowed wallets (their balance is a per-window
+  allotment), wallets with an `allotment` (a plan switch adjusts them), closed and expired wallets, and wallets without
+  a wallet of the same kind at `new`. Two such wallets of `old` are not merged with each other.
 
 The settled wallets are archived, so an operation recorded on them before the merge behaves as on any [archived
 wallet](/guide/reversals#reversing-entries-of-archived-wallets): `unfulfill` of an earlier fulfilment or transfer

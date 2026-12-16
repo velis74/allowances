@@ -41,9 +41,9 @@ postgresql_only = pytest.mark.skipif(connection.vendor != "postgresql", reason="
 BLOCKED_FOR = 0.5
 
 
-async def _open(store, subject, balance="10"):
+async def _open(store, subject, balance="10", **kwargs):
     return await store.create_wallet(
-        subject=subject, wallet_type="consumable", currency="credits", balance=Decimal(balance)
+        subject=subject, wallet_type="consumable", currency="credits", balance=Decimal(balance), **kwargs
     )
 
 
@@ -102,8 +102,8 @@ async def test_a_credit_that_waits_for_the_merge_lands_in_the_moved_wallet(store
 
 
 async def test_a_credit_to_the_new_subject_s_wallet_that_locks_first_is_kept_by_consolidation(store_factory):
-    target = await _open(store_factory(), NEW, "2")
-    duplicate = await _open(store_factory(), OLD, "10")
+    target = await _open(store_factory(), NEW, "2", source="credits")
+    duplicate = await _open(store_factory(), OLD, "10", source="credits")
     crediting, merging = store_factory(1), store_factory(2)
 
     await _first_then_second(

@@ -1513,11 +1513,12 @@ async def _merge_forms_cycle(store: Store, old: SubjectRef, new: SubjectRef) -> 
 
 def _consolidable(wallet: Wallet, at: datetime) -> bool:
     """
-    Whether ``wallet`` takes part in consolidation: valid at ``at``, with a stored balance, no allotment and no plan
-    switch scheduled after ``at``.
+    Whether ``wallet`` takes part in consolidation: valid at ``at``, with a stored balance, no allotment and a
+    ``source`` other than ``"plan"`` (a plan switch closes it; an archived plan wallet keeps a validity no switch ends).
     """
-    pending = bool(wallet.scheduled) and _scheduled_at(wallet) > at
-    return wallet.is_valid_at(at) and not wallet.reset_config and wallet.allotment is None and not pending
+    return (
+        wallet.source != PLAN_SOURCE and wallet.is_valid_at(at) and not wallet.reset_config and wallet.allotment is None
+    )
 
 
 def _same_kind(a: Wallet, b: Wallet) -> bool:
@@ -1564,7 +1565,7 @@ async def _consolidate(store: Store, old: SubjectRef, new: SubjectRef, locked: d
             await store.save_wallet(target)
             targets[index] = target
         # The emptied wallet keeps its validity: a reversal of an entry on it restores it with the refund.
-        emptied = replace(source, balance=_ZERO, scheduled=None)
+        emptied = replace(source, balance=_ZERO)
         await store.save_wallet(emptied)
         await store.archive_wallet(emptied)
 
@@ -1579,8 +1580,9 @@ async def reassign_subject(
     With ``consolidate``, a wallet of ``old`` valid now is first settled into the oldest wallet of ``new`` of the same
     type, currency, source, ``overdraft_limit`` and ``valid_until``: its balance, negative too, moves there as a pair of
     ``TRANSFER`` entries with the actor ``new``, and the emptied wallet is archived with its validity unchanged, so
-    :func:`unfulfill` of an earlier entry on it restores it under ``new``. Windowed wallets, wallets with an
-    ``allotment`` and wallets with a plan switch scheduled for later are not consolidated; they move like the others.
+    :func:`unfulfill` of an earlier entry on it restores it under ``new``. Plan wallets (``source == "plan"``), windowed
+    wallets and wallets with an ``allotment`` are not consolidated; they move like the others, and the next
+    :func:`plan_switch` of ``new`` closes the plan wallets.
 
     The wallets of ``old`` (with ``actors`` also those holding an entry made by ``old``, with ``consolidate`` also the
     live wallets of ``new``) are locked one at a time in ascending id, archived ones with the store's optional

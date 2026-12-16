@@ -11,7 +11,7 @@ import allowances.sync
 
 from allowances.backends import MemoryStore
 from allowances.errors import InsufficientBalanceError, MembershipCycleError, UnsupportedOperationError
-from allowances.types import ObjectRef, SubjectRef, TransactionKind, WalletType
+from allowances.types import ObjectRef, PLAN_SOURCE, SubjectRef, TransactionKind, WalletSpec, WalletType
 from allowances.windows import utcnow
 from tests.api import (
     add_member,
@@ -24,6 +24,7 @@ from tests.api import (
     fulfill,
     groups_of,
     peek,
+    plan_switch,
     raw,
     reassign_subject,
     transactions_for_object,
@@ -314,6 +315,29 @@ async def test_consolidation_moves_wallets_without_a_wallet_of_the_same_kind_unc
     held = {w.id: w.balance for w in await wallets_for_subject(raw(store), NEW)}
     assert held == {target.id: Decimal("5"), closed.id: Decimal("9"), **{w.id: w.balance for w in unmatched}}
     assert await transaction_count(raw(store)) == entries
+
+
+async def test_consolidation_moves_plan_wallets_unchanged_and_the_next_plan_switch_closes_them(store):
+    kept = await open_wallet(store, NEW, balance="2", source=PLAN_SOURCE)
+    moved = await open_wallet(store, OLD, balance="10", source=PLAN_SOURCE)
+    result = await fulfill(store, "send_email", 3, {"user": OLD}, _provider())
+    entries = await transaction_count(raw(store))
+
+    await reassign_subject(store, OLD, NEW, consolidate=True)
+
+    assert {w.id: w.balance for w in await wallets_for_subject(raw(store), NEW)} == {
+        kept.id: Decimal("2"),
+        moved.id: Decimal("7"),
+    }
+    assert await transaction_count(raw(store)) == entries
+
+    (opened,) = await plan_switch(store, {"user": NEW}, [WalletSpec(WalletType.CONSUMABLE, "credits", Decimal("5"))])
+    await unfulfill(store, result.guid)
+
+    now = utcnow()
+    held = {w.id: w for w in await wallets_for_subject(raw(store), NEW)}
+    assert held[moved.id].balance == Decimal("10")
+    assert [w.id for w in held.values() if w.is_valid_at(now)] == [opened.id]
 
 
 async def test_a_fulfilment_drawn_from_a_consolidated_wallet_is_refunded_into_that_wallet_restored(store):

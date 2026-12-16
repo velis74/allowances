@@ -10,9 +10,9 @@
   `new` (a target that becomes negative keeps the earlier `first_overdraft_at` of the two wallets, or gets now; it may
   end below `-overdraft_limit` and then takes no further overdraft until its balance is back above the limit), and the
   emptied wallet is archived with its validity unchanged, so `unfulfill` of an earlier entry on it restores it.
-  Windowed wallets, wallets with an `allotment`, wallets with a plan switch scheduled for later, and closed or expired
-  wallets are not settled and move unchanged. The live wallets of `new` are locked together with `old`'s, in ascending
-  id. Also in `allowances.sync` and the Django shortcuts.
+  Plan wallets (`source == "plan"`; the next `plan_switch` of `new` closes them), windowed wallets, wallets with an
+  `allotment`, and closed or expired wallets are not settled and move unchanged. The live wallets of `new` are locked
+  together with `old`'s, in ascending id. Also in `allowances.sync` and the Django shortcuts.
 - `acquire_wallet(store, subject, spec, *, source)` (also in `allowances.sync` and the Django shortcuts): the oldest
   wallet of `subject` valid now with the type and currency of `spec` and with `source`, or a wallet opened from `spec`.
   Concurrent calls for one subject return the same wallet. Works inside the caller's unit of work. Raises `ValueError`

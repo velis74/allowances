@@ -340,9 +340,9 @@ subjects](/guide/merging-subjects).
 - With `consolidate=True`, a wallet of `old` valid now is first settled into the oldest wallet of `new` valid now of the
   same wallet type, currency, `source`, `overdraft_limit` and `valid_until`: its balance, negative too, moves there as a
   pair of `TRANSFER` entries with the actor `new` (the target may end below `-overdraft_limit`), and the emptied wallet
-  is archived with its validity unchanged; `unfulfill` of an earlier entry on it restores it, held by `new`. Windowed
-  wallets, wallets with an `allotment` and wallets with a plan switch scheduled for later are not settled. See
-  [Consolidating wallets](/guide/merging-subjects#consolidating-wallets).
+  is archived with its validity unchanged; `unfulfill` of an earlier entry on it restores it, held by `new`. Plan
+  wallets (`source == "plan"`; the next `plan_switch` of `new` closes them), windowed wallets and wallets with an
+  `allotment` are not settled. See [Consolidating wallets](/guide/merging-subjects#consolidating-wallets).
 - Every modifier of `old` applies to `new`.
 - Every membership names `new` instead of `old`, as member and as group; a membership `new` already has is kept once.
 - With `actors=True`, every ledger entry, live and archived, whose `actor` is `old` has the actor `new`.
