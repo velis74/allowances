@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.5.3 — 2026-12-16
+
+### Added
+
+- `reassign_subject(..., consolidate=False)`: with `consolidate=True` a wallet of `old` valid now is settled into the
+  oldest wallet of `new` valid now with the same wallet type, currency, `source`, `overdraft_limit` and `valid_until`:
+  its balance, negative too, moves there as a pair of `TRANSFER` entries under one fulfilment record with the actor
+  `new` (a target that becomes negative gets `first_overdraft_at`), and the emptied wallet ends now and is archived.
+  Windowed wallets, wallets with an `allotment`, wallets with a plan switch scheduled for later, and closed or expired
+  wallets are not settled and move unchanged. The live wallets of `new` are locked together with `old`'s, in one
+  `lock_wallets` call. Also in `allowances.sync` and the Django shortcuts.
+- `acquire_wallet(store, subject, spec, *, source)` (also in `allowances.sync` and the Django shortcuts): the oldest
+  wallet of `subject` valid now with the type and currency of `spec` and with `source`, or a wallet opened from `spec`.
+  Concurrent calls for one subject return the same wallet. Works inside the caller's unit of work.
+- `transactions_for_wallet(store, wallet_id, *, since=None, until=None)`,
+  `transactions_for_subject(store, subject, *, kinds=None, since=None, until=None)` and
+  `is_reversed(store, guid, *, lock=False)` (with `allowances.sync` twins and Django shortcuts): read a wallet's or a
+  subject's ledger without pairing stornos by hand, and check, optionally under the record lock, whether every live
+  entry under a guid has been reversed.
+- `Transaction.reversed_by_id`: the id of the storno that reverses the entry. The bundled stores fill it on every entry
+  they read, in the same query. A custom store that leaves it `None` shows no entry as reversed.
+- Store port: optional method `lock_subject(*, subject)`, not a member of the `Store` protocol. `MemoryStore`, both
+  Django stores and `AdormStore` implement it (the Django and adorm stores lock an `AllowancesLock` row per subject,
+  created on first use). Without it `acquire_wallet` takes `lock_memberships()` instead.
+- `reassign_subject` locks both subjects (`lock_subject`) after the membership lock and before its wallets, so an
+  `acquire_wallet` for either subject waits for the merge.
+
+### Fixed
+
+- `InsufficientBalanceError.result.modifier_applied` from `fulfill` is the applied modifier factor, as `peek` reports
+  it, instead of always `None`.
+
 ## 0.5.2 — 2026-12-07
 
 ### Added
