@@ -1313,16 +1313,23 @@ async def transactions_for_subject(
     leaves a bound open), ordered by ``(created_at, id)``. ``kinds`` limits the entries to those kinds. Wallets of
     the subject's groups and archived wallets are not included.
 
-    Raises :class:`~allowances.errors.UnsupportedOperationError` when the store has no ``subject_wallet_ids``.
+    Reads them with the store's optional ``transactions_for_subject`` in one call; without it, wallet by wallet.
+    Raises :class:`~allowances.errors.UnsupportedOperationError` when the store has neither ``transactions_for_subject``
+    nor ``subject_wallet_ids``.
     """
+    wanted = None if kinds is None else list(dict.fromkeys(TransactionKind(kind) for kind in kinds))
+    since = _EARLIEST if since is None else since
+    until = _LATEST if until is None else until
+    read = getattr(store, "transactions_for_subject", None)
+    if read is not None:
+        return await read(subject=subject, kinds=wanted, since=since, until=until)
     wallet_ids = getattr(store, "subject_wallet_ids", None)
     if wallet_ids is None:
-        raise UnsupportedOperationError(f"{type(store).__name__} does not implement subject_wallet_ids")
-    wanted = None if kinds is None else {TransactionKind(kind) for kind in kinds}
+        raise UnsupportedOperationError(f"{type(store).__name__} does not implement transactions_for_subject")
     entries = []
     async with store.unit_of_work():
         for wallet_id in await wallet_ids(subject=subject, actors=False):
-            entries += await transactions_for_wallet(store, wallet_id, since=since, until=until)
+            entries += await store.transactions_for_wallet(wallet_id=wallet_id, since=since, until=until)
     if wanted is not None:
         entries = [t for t in entries if t.kind in wanted]
     return sorted(entries, key=lambda t: (t.created_at, t.id))

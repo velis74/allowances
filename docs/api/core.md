@@ -260,8 +260,9 @@ async def transactions_for_subject(store, subject: SubjectRef, *, kinds=None, si
 
 The ledger entries of every live wallet `subject` holds, valid or not, booked in `[since, until]` (`None` leaves a bound
 open), ordered by `(created_at, id)`. `kinds` (a list of `TransactionKind`) limits the result to those kinds. Wallets of
-the subject's groups and archived wallets are not included. Raises `UnsupportedOperationError` when the store does not
-implement the optional `subject_wallet_ids` (see [Store](#store)).
+the subject's groups and archived wallets are not included. Read in one store call with the optional
+`transactions_for_subject`; a store without it is read wallet by wallet through `subject_wallet_ids`. Raises
+`UnsupportedOperationError` when the store implements neither (see [Store](#store)).
 
 ### `is_reversed`
 
@@ -538,13 +539,13 @@ wallet ids, and [Writing a backend](/backends/writing-a-backend) for the full me
 (`async with store.unit_of_work():`). A store whose methods never suspend also serves `allowances.sync`.
 
 `transactions_for_object(*, obj)`, `has_unreversed_archived_entries(*, record_guid)`,
-`subject_wallet_ids(*, subject, actors)`, `reassign_subject(*, old, new, actors)` and `lock_subject(*, subject)` are
-optional store methods, not members of the protocol, so `isinstance(store, Store)`
-does not depend on them. Without `transactions_for_object`, the engine function
+`transactions_for_subject(*, subject, kinds, since, until)`, `subject_wallet_ids(*, subject, actors)`,
+`reassign_subject(*, old, new, actors)` and `lock_subject(*, subject)` are optional store methods, not members of the
+protocol, so `isinstance(store, Store)` does not depend on them. Without `transactions_for_object`, the engine function
 [`transactions_for_object`](#transactions-for-object) raises `UnsupportedOperationError`; without
-`has_unreversed_archived_entries`, [`is_reversed`](#is-reversed) does; without `subject_wallet_ids`,
-[`transactions_for_subject`](#transactions-for-subject) does; without `subject_wallet_ids` or the store's
-`reassign_subject`, [`reassign_subject`](#reassign-subject) does. Without `lock_subject`,
+`has_unreversed_archived_entries`, [`is_reversed`](#is-reversed) does; without both `transactions_for_subject` and
+`subject_wallet_ids`, [`transactions_for_subject`](#transactions-for-subject) does; without `subject_wallet_ids` or the
+store's `reassign_subject`, [`reassign_subject`](#reassign-subject) does. Without `lock_subject`,
 [`acquire_wallet`](#acquire-wallet) serialises through the membership lock. Every other function works. All stores
 shipped with the library implement them.
 

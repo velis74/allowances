@@ -196,26 +196,47 @@ async def test_a_locked_check_lets_the_caller_reverse_in_the_same_unit_of_work(s
 
 
 class _StoreWithout:
-    """A store that implements every method of the port but the optional ``missing``."""
+    """A store that implements every method of the port but the optional ones named in ``missing``."""
 
-    def __init__(self, store, missing):
+    def __init__(self, store, *missing):
         self._store = store
         self._missing = missing
 
     def __getattr__(self, name):
-        if name == self._missing:
+        if name in self._missing:
             raise AttributeError(name)
         return getattr(self._store, name)
 
 
-async def test_a_store_without_subject_wallet_ids_raises_unsupported_operation(alice):
-    with pytest.raises(UnsupportedOperationError):
-        await allowances.transactions_for_subject(_StoreWithout(MemoryStore(), "subject_wallet_ids"), alice)
+async def test_a_store_without_a_subject_read_gives_the_same_entries_wallet_by_wallet(alice, bob):
+    store = MemoryStore()
+    now = utcnow()
+    first = await open_wallet(store, alice, balance="0")
+    second = await open_wallet(store, alice, balance="0", currency="sms")
+    foreign = await open_wallet(store, bob, balance="0")
+    await credit(store, second.id, "2", at=now + timedelta(hours=2))
+    await credit(store, first.id, "1", at=now + timedelta(hours=1))
+    await credit(store, foreign.id, "9", at=now + timedelta(hours=1))
+    third = await open_wallet(store, alice, balance="0")
+    await transfer(store, first.id, third.id, "1", at=now + timedelta(hours=3))
+
+    custom = _StoreWithout(store, "transactions_for_subject")
+    for kwargs in ({}, {"kinds": ["transfer"]}, {"since": now + timedelta(hours=2)}):
+        assert await allowances.transactions_for_subject(custom, alice, **kwargs) == (
+            await allowances.transactions_for_subject(store, alice, **kwargs)
+        )
 
 
-def test_a_store_without_subject_wallet_ids_raises_unsupported_operation_through_the_sync_api(alice):
+async def test_a_store_without_subject_reads_raises_unsupported_operation(alice):
+    store = _StoreWithout(MemoryStore(), "transactions_for_subject", "subject_wallet_ids")
     with pytest.raises(UnsupportedOperationError):
-        allowances.sync.transactions_for_subject(_StoreWithout(MemoryStore(), "subject_wallet_ids"), alice)
+        await allowances.transactions_for_subject(store, alice)
+
+
+def test_a_store_without_subject_reads_raises_unsupported_operation_through_the_sync_api(alice):
+    store = _StoreWithout(MemoryStore(), "transactions_for_subject", "subject_wallet_ids")
+    with pytest.raises(UnsupportedOperationError):
+        allowances.sync.transactions_for_subject(store, alice)
 
 
 async def test_is_reversed_on_a_store_without_archived_reads_raises_unsupported_operation(alice, provider):

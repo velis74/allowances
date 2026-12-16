@@ -352,6 +352,24 @@ class DjangoQueries:
         )
         return [to_transaction(row) for row in qs]
 
+    def transactions_for_subject(
+        self,
+        *,
+        subject: SubjectRef,
+        kinds: Sequence[TransactionKind] | None,
+        since: datetime,
+        until: datetime,
+    ) -> list[CoreTransaction]:
+        qs = _with_reversed_by(self._qs(Transaction)).filter(
+            wallet__subject_type=subject.type,
+            wallet__subject_id=subject.id,
+            created_at__gte=since,
+            created_at__lte=until,
+        )
+        if kinds is not None:
+            qs = qs.filter(kind__in=[str(kind) for kind in kinds])
+        return [to_transaction(row) for row in qs.select_related("record").order_by("created_at", "id")]
+
     def create_transaction(
         self,
         *,

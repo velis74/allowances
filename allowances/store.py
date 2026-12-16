@@ -51,10 +51,16 @@ nothing: ``acquire_wallet`` takes ``lock_memberships`` instead.
     Whether an archived transaction of the record ``record_guid`` is neither a storno nor reversed by an archived
     storno. Used by :func:`allowances.engine.is_reversed`.
 
+``async def transactions_for_subject(self, *, subject: SubjectRef, kinds: Sequence[TransactionKind] | None, since: datetime, until: datetime) -> list[Transaction]``
+    The transactions of every live wallet ``subject`` holds, valid or not, booked in ``[since, until]``, of one of
+    ``kinds`` (``None``: every kind), ordered by ``(created_at, id)``, in one read. Used by
+    :func:`allowances.engine.transactions_for_subject`, which without it reads wallet by wallet.
+
 ``async def subject_wallet_ids(self, *, subject: SubjectRef, actors: bool) -> list[object]``
     Ids of every live wallet of ``subject``, valid or not, and with ``actors`` also of every live wallet holding a
     transaction whose actor is ``subject``; ascending, each once. Used by :func:`allowances.engine.reassign_subject`,
-    together with ``reassign_subject``, and by :func:`allowances.engine.transactions_for_subject`.
+    together with ``reassign_subject``, and by :func:`allowances.engine.transactions_for_subject` without the store's
+    ``transactions_for_subject``.
 
 ``async def reassign_subject(self, *, old: SubjectRef, new: SubjectRef, actors: bool) -> None``
     Replace ``old`` with ``new`` as the subject of every live and archived wallet and every modifier, and as member

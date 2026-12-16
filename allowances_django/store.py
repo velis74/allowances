@@ -207,6 +207,7 @@ class DjangoStore:
     archive_wallet = _on_thread(DjangoQueries.archive_wallet)
     sum_transactions = _on_thread(DjangoQueries.sum_transactions)
     transactions_for_wallet = _on_thread(DjangoQueries.transactions_for_wallet)
+    transactions_for_subject = _on_thread(DjangoQueries.transactions_for_subject)
     create_transaction = _on_thread(DjangoQueries.create_transaction)
     transactions_for_record = _on_thread(DjangoQueries.transactions_for_record)
     transactions_for_object = _on_thread(DjangoQueries.transactions_for_object)

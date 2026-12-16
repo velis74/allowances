@@ -77,12 +77,23 @@ Whether an archived transaction of the record `record_guid` is neither a storno 
 raises `UnsupportedOperationError` without it.
 
 ```python
+    async def transactions_for_subject(self, *, subject, kinds, since, until) -> list[Transaction]: ...
+```
+
+The transactions of every live wallet `subject` holds, valid or not, booked in `[since, until]`, of one of `kinds` (a
+list of `TransactionKind`; `None`: every kind), ordered by `(created_at, id)`, in one query (a join or subquery on the
+wallet's subject columns). [`transactions_for_subject`](/api/core#transactions-for-subject) uses it; without it, the
+engine reads the wallets' ids with `subject_wallet_ids` and each wallet with `transactions_for_wallet`, one query per
+wallet.
+
+```python
     async def subject_wallet_ids(self, *, subject, actors: bool) -> list[object]: ...
     async def reassign_subject(self, *, old, new, actors: bool) -> None: ...
 ```
 
 [`reassign_subject`](/api/core#reassign-subject) needs both, [`transactions_for_subject`](/api/core#transactions-for-subject)
-needs `subject_wallet_ids`; without them they raise `UnsupportedOperationError`.
+needs `subject_wallet_ids` when the store has no `transactions_for_subject`; without them they raise
+`UnsupportedOperationError`.
 `subject_wallet_ids` returns the ids of every live wallet of `subject`, valid or not, and with `actors` also of every
 live wallet holding a transaction whose actor is `subject`; ascending, each once. `reassign_subject`
 replaces `old` with `new` as the subject of every live and archived wallet and every modifier, and as member and as

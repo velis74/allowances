@@ -60,6 +60,7 @@ class DjangoStore:
     archive_wallet = _immediate(DjangoQueries.archive_wallet)
     sum_transactions = _immediate(DjangoQueries.sum_transactions)
     transactions_for_wallet = _immediate(DjangoQueries.transactions_for_wallet)
+    transactions_for_subject = _immediate(DjangoQueries.transactions_for_subject)
     create_transaction = _immediate(DjangoQueries.create_transaction)
     transactions_for_record = _immediate(DjangoQueries.transactions_for_record)
     transactions_for_object = _immediate(DjangoQueries.transactions_for_object)

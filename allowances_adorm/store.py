@@ -395,6 +395,22 @@ class AdormStore:
         guids = await self._record_guids(row.record_id for row in rows)
         return [to_transaction(row, guids.get(row.record_id)) for row in rows]
 
+    async def transactions_for_subject(
+        self,
+        *,
+        subject: SubjectRef,
+        kinds: Sequence[TransactionKind] | None,
+        since: datetime,
+        until: datetime,
+    ) -> list[CoreTransaction]:
+        held = Wallet.objects.filter(subject_type=subject.type, subject_id=subject.id).values("id")
+        qs = self._transactions().filter(wallet_id__in=held, created_at__gte=since, created_at__lte=until)
+        if kinds is not None:
+            qs = qs.filter(kind__in=[str(kind) for kind in kinds])
+        rows = [row async for row in qs.order_by("created_at", "id")]
+        guids = await self._record_guids(row.record_id for row in rows)
+        return [to_transaction(row, guids.get(row.record_id)) for row in rows]
+
     async def create_transaction(
         self,
         *,
