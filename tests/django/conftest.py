@@ -23,6 +23,7 @@ import allowances.sync
 from allowances.sync import driver
 
 SHORTCUTS = [
+    "acquire_wallet",
     "add_member",
     "adjust_wallet",
     "archive_expired_wallets",
@@ -35,12 +36,15 @@ SHORTCUTS = [
     "find_unattached_fulfillment_records",
     "fulfill",
     "groups_of",
+    "is_reversed",
     "open_wallet",
     "peek",
     "plan_switch",
     "reassign_subject",
     "remove_member",
     "transactions_for_object",
+    "transactions_for_subject",
+    "transactions_for_wallet",
     "transfer",
     "unfulfill",
 ]

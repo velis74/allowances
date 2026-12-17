@@ -1,8 +1,9 @@
 """
 The fulfilment engine: ``peek``, ``fulfill``, ``attach``, ``unfulfill``, ``credit``, ``transfer``,
-``open_wallet``, ``adjust_wallet``, ``close_wallet``, ``consumed``, ``effective_balance``, ``plan_switch``,
-``cancel_scheduled_switch``, ``effective_allowances``, ``archive_expired_wallets``,
-``find_unattached_fulfillment_records``, ``transactions_for_object``, the membership functions
+``open_wallet``, ``acquire_wallet``, ``adjust_wallet``, ``close_wallet``, ``consumed``, ``effective_balance``,
+``plan_switch``, ``cancel_scheduled_switch``, ``effective_allowances``, ``archive_expired_wallets``,
+``find_unattached_fulfillment_records``, the ledger reads ``transactions_for_object``, ``transactions_for_wallet``,
+``transactions_for_subject`` and ``is_reversed``, the membership functions
 ``add_member``, ``remove_member`` and ``groups_of``, and ``reassign_subject``.
 
 The module contains no storage code. It operates on a :class:`~allowances.store.Store` and a
@@ -22,9 +23,9 @@ import copy
 import uuid
 
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Iterable, Sequence
+from typing import Awaitable, Callable, Iterable, Sequence
 
 from allowances.definitions import DefinitionProvider, FeatureDefinition
 from allowances.errors import (
@@ -65,6 +66,11 @@ class _Draw:
 
 _ZERO = Decimal("0")
 
+# Bounds of an open ``since`` / ``until``, a day inside ``datetime``'s range so a conversion to a database's time
+# zone stays in range.
+_EARLIEST = datetime(1, 1, 2, tzinfo=timezone.utc)
+_LATEST = datetime(9999, 12, 30, tzinfo=timezone.utc)
+
 
 def _metadata(metadata: dict | None) -> dict | None:
     """A copy of ``metadata`` for one ledger entry, so entries never share a ``dict`` with the caller or each other."""
@@ -86,6 +92,37 @@ async def _lock(store: Store, wallet_ids: Iterable[object]) -> dict:
     if not ids:
         return {}
     return {wallet.id: wallet for wallet in await store.lock_wallets(ids)}
+
+
+async def _hold(
+    store: Store,
+    wallet_ids: Iterable[object],
+    take_archived: Callable[[object], Awaitable[Wallet | None]] | None,
+    gone: Callable[[object], Awaitable[bool]],
+) -> tuple[dict, dict]:
+    """
+    Lock the wallets ``wallet_ids`` one at a time, in ascending id: the live wallet with
+    :meth:`~allowances.store.Store.lock_wallets`, otherwise the archived one with ``take_archived`` (``None``: archived
+    wallets are skipped). A wallet found in neither storage was moved between them by an operation this one waited
+    for, and is tried again unless ``gone(wallet_id)``. Returns the live and the archived wallets held, by id.
+    """
+    live: dict = {}
+    archived: dict = {}
+    for wallet_id in sorted(dict.fromkeys(wallet_ids)):
+        while True:
+            wallet = (await _lock(store, [wallet_id])).get(wallet_id)
+            if wallet is not None:
+                live[wallet_id] = wallet
+                break
+            if take_archived is None:
+                break
+            wallet = await take_archived(wallet_id)
+            if wallet is not None:
+                archived[wallet_id] = wallet
+                break
+            if await gone(wallet_id):
+                break
+    return live, archived
 
 
 # -------------------------------------------------------------------------------------------------
@@ -277,7 +314,8 @@ async def _consume(
             # Only wallets that were given an explicit overdraft limit take part in the second pass.
             if wallet.overdraft_limit is None:
                 continue
-            capacity = max(balance, Decimal("0")) + wallet.overdraft_limit
+            # The limit bounds the balance, not each call: a wallet already in debt has only the rest of it.
+            capacity = balance + wallet.overdraft_limit
         else:
             capacity = max(balance, Decimal("0"))
         if capacity <= 0:
@@ -309,6 +347,11 @@ async def _modifier_factor(store: Store, feature: str, subjects: list[SubjectRef
         return Decimal("1")
     factors = await store.find_modifier_factors(feature=feature, subjects=subjects, at=at)
     return min(factors) if factors else Decimal("1")
+
+
+def _applied(factor: Decimal) -> Decimal | None:
+    """``FulfillmentResult.modifier_applied`` for ``factor``: ``None`` when no modifier changed the cost."""
+    return factor if factor != Decimal("1") else None
 
 
 async def _plan(
@@ -349,45 +392,65 @@ async def _plan(
 # -------------------------------------------------------------------------------------------------
 
 
-async def _archive_if_drained(store: Store, wallet: Wallet) -> bool:
+DEFAULT_REFUND_WINDOW = timedelta(days=30)
+"""How long :func:`archive_expired_wallets` keeps a drained wallet live after its last ledger entry."""
+
+
+def _drained(wallet: Wallet) -> bool:
     """
-    Archive a wallet whose stored balance is zero or less after a draw. Returns whether it was
+    Whether ``wallet`` can fund nothing more and only a reversal changes it: a stored balance of zero or less, no
+    ``overdraft_limit``, no ``allotment`` (a plan switch adjusts it), no plan switch scheduled, and a ``source`` other
+    than ``"plan"`` (a plan switch closes it).
+    """
+    return (
+        wallet.source != PLAN_SOURCE
+        and wallet.balance <= 0
+        and not wallet.reset_config
+        and wallet.overdraft_limit is None
+        and wallet.allotment is None
+        and not wallet.scheduled
+    )
+
+
+async def archive_expired_wallets(
+    store: Store, at: datetime | None = None, *, refund_window: timedelta = DEFAULT_REFUND_WINDOW
+) -> int:
+    """
+    Archive wallets whose ``valid_until`` is at or before ``at`` (a wallet is not valid at its ``valid_until``), and
+    drained wallets whose last ledger entry is ``refund_window`` or more before ``at``. Returns how many were
     archived.
 
-    Not archived: a windowed wallet (its balance is restored each window), a wallet with an
-    ``overdraft_limit``, and a wallet with an ``allotment`` (a plan switch adjusts it).
-    """
-    if wallet.reset_config or wallet.allotment is not None:
-        return False
-    if wallet.balance <= 0 and wallet.overdraft_limit is None:
-        await store.archive_wallet(wallet)
-        return True
-    return False
+    A drained wallet has a stored balance of zero or less, no ``reset_config``, no ``overdraft_limit``, no
+    ``allotment``, no scheduled plan switch, a ``source`` other than ``"plan"`` and at least one ledger entry. It stays
+    live for ``refund_window`` after its last entry, so a reversal in that time refunds into a live wallet; a reversal
+    after archival restores it (see :func:`unfulfill`). A drained plan wallet stays live until a plan switch closes it,
+    as it would if it were not drained, and is archived once expired. An expired wallet is archived without waiting: a
+    refund to it is not usable either way. Drained wallets are found with the store's optional
+    ``find_drained_wallets``; without it only expired wallets are archived.
 
-
-async def archive_expired_wallets(store: Store, at: datetime | None = None) -> int:
-    """
-    Archive wallets whose ``valid_until`` is at or before ``at``; a wallet is not valid at its
-    ``valid_until``. Returns how many were archived.
-
-    Fulfilment does not draw from or archive expired wallets. Call this periodically (Celery beat,
-    cron, a management command). A scheduled plan-switch adjustment due at ``at`` is written before
-    the wallet is checked and archived.
+    Fulfilment does not draw from or archive expired wallets. Call this periodically (Celery beat, cron, a management
+    command). A scheduled plan-switch adjustment due at ``at`` is written before the wallet is checked and archived.
     """
     at = at or utcnow()
+    idle_since = at - refund_window
+    find_drained = getattr(store, "find_drained_wallets", None)
     archived = 0
     async with store.unit_of_work():
-        expired = await store.find_expired_wallets(at=at)
-        locked = await _lock(store, [w.id for w in expired])
-        for found in expired:
-            wallet = locked.get(found.id)
+        found = await store.find_expired_wallets(at=at)
+        if find_drained is not None:
+            found += await find_drained(idle_since=idle_since)
+        locked = await _lock(store, [w.id for w in found])
+        # Read again under the locks: an entry written since the first read keeps the wallet live.
+        drained = {w.id for w in await find_drained(idle_since=idle_since)} if find_drained is not None else set()
+        for wallet_id in dict.fromkeys(w.id for w in found):
+            wallet = locked.get(wallet_id)
             if wallet is None:
                 continue
             wallet = await _settle(store, wallet, at)
-            if wallet.valid_until is None or wallet.valid_until > at:
-                continue
-            await store.archive_wallet(wallet)
-            archived += 1
+            expired = wallet.valid_until is not None and wallet.valid_until <= at
+            if expired or (wallet.id in drained and _drained(wallet)):
+                await store.archive_wallet(wallet)
+                archived += 1
     return archived
 
 
@@ -424,7 +487,7 @@ async def peek(
         satisfied=remaining <= 0,
         transactions=[],
         guid=None,
-        modifier_applied=factor if factor != Decimal("1") else None,
+        modifier_applied=_applied(factor),
     )
 
 
@@ -484,7 +547,7 @@ async def fulfill(
                     satisfied=False,
                     transactions=[],
                     guid=record.guid,
-                    modifier_applied=None,
+                    modifier_applied=_applied(factor),
                 )
             )
 
@@ -523,7 +586,6 @@ async def fulfill(
                 await store.save_wallet(wallet)
 
             current[wallet.id] = wallet
-            await _archive_if_drained(store, wallet)
 
         return FulfillmentResult(
             requested=quantity,
@@ -531,7 +593,7 @@ async def fulfill(
             satisfied=satisfied,
             transactions=created,
             guid=record.guid,
-            modifier_applied=factor if factor != Decimal("1") else None,
+            modifier_applied=_applied(factor),
         )
 
 
@@ -560,9 +622,40 @@ async def attach(store: Store, guid: uuid.UUID, obj: ObjectRef) -> None:
             await store.attach_object(transaction_ids=pending, obj=obj)
 
 
-def _refuse_archived_source(wallet_id: object) -> None:
-    where = f" {wallet_id!r}" if wallet_id is not None else ""
-    raise WalletNotFoundError(f"The source wallet{where} of a transfer is archived; the transfer cannot be reversed")
+def _unreversed(transactions: Iterable[Transaction]) -> list[Transaction]:
+    """The entries of ``transactions`` that are not stornos and have no storno among them, each once."""
+    unique = list({t.id: t for t in transactions}.values())
+    reversed_ids = {t.storno_of_id for t in unique if t.storno_of_id is not None}
+    return [t for t in unique if t.kind != TransactionKind.STORNO and t.id not in reversed_ids]
+
+
+def _opened(wallet: Wallet) -> datetime:
+    """When ``wallet`` became valid: its ``valid_from``, otherwise its creation time."""
+    return wallet.valid_from or wallet.created_at
+
+
+async def _close_superseded(store: Store, wallet: Wallet, at: datetime) -> Wallet:
+    """
+    Close the restored plan wallet ``wallet`` without ``valid_until`` when its holder has a plan wallet of the same type
+    and currency, valid at ``at``, opened after it: a plan switch has replaced it. ``valid_until`` becomes the opening
+    time of the earliest such wallet, as the switch would have set it. Other wallets are returned unchanged.
+
+    The holder's plan wallets are read without locks; only ``wallet``, already held, is written.
+    """
+    if wallet.source != PLAN_SOURCE or wallet.valid_until is not None:
+        return wallet
+    newer = [
+        _opened(w)
+        for w in await store.find_wallets(
+            subjects=[wallet.subject], wallet_types=[wallet.wallet_type], currencies=[wallet.currency], at=at
+        )
+        if w.id != wallet.id and w.source == PLAN_SOURCE and _opened(w) > _opened(wallet)
+    ]
+    if not newer:
+        return wallet
+    wallet = replace(wallet, valid_until=min(newer))
+    await store.save_wallet(wallet)
+    return wallet
 
 
 async def unfulfill(
@@ -575,64 +668,85 @@ async def unfulfill(
     reversed it) and a copy of the original's ``metadata``; the original stays in the ledger next to its
     storno. A transaction that already has its storno is skipped, so a second call writes nothing.
 
+    The storno goes to the original's wallet, also when that wallet is archived: the wallet is restored to live
+    storage with its ledger. When it is still valid at ``at`` (``valid_until`` empty or later) it stays live and the
+    refunded amount can be spent again; otherwise it is archived again with the storno, and the amount stays expired.
+    A restored plan wallet (``source="plan"``) without ``valid_until`` whose holder has a later plan wallet of the
+    same type and currency was replaced by a plan switch: it is closed at the later wallet's opening time and archived
+    again, as an expired wallet.
+
     Reversing a transfer takes the amount back from its target. The check nets every storno of the
     record on that wallet, so a consumption of the transferred amount under the same guid is given
-    back first. When the target would still end below zero (it is archived, or
-    ``max(effective_balance, 0)`` plus the record's net change is negative),
-    :class:`~allowances.errors.InsufficientBalanceError` is raised and nothing is written. When the
-    source of a transfer is archived, :class:`~allowances.errors.WalletNotFoundError` is raised and
-    nothing is written.
+    back first. When ``max(effective_balance, 0)`` of the target plus the record's net change is negative,
+    :class:`~allowances.errors.InsufficientBalanceError` is raised and nothing is written.
 
-    Other transactions on an archived wallet are skipped.
-
-    The record is locked first, then every wallet involved in one pass, in ascending id order.
-    Raises :class:`~allowances.errors.RecordNotFoundError` for an unknown ``guid``.
+    The record is locked first. Its live and archived entries are read in one statement, then the wallets of the
+    entries to reverse are taken one at a time in ascending id: a live wallet is locked, an archived one restored. A
+    wallet another operation moved meanwhile is taken from the storage it is in now. Raises
+    :class:`~allowances.errors.RecordNotFoundError` for an unknown ``guid``. Entries of archived wallets are read with
+    the store's optional ``all_transactions_for_record``; without it only live entries are reversed. Restoring needs
+    the store's optional ``restore_wallet``; without it :class:`~allowances.errors.UnsupportedOperationError` is
+    raised when an entry to reverse is on an archived wallet. An entry whose wallet is neither live nor archived is
+    not reversed.
     """
     at = at or utcnow()
+    read_all = getattr(store, "all_transactions_for_record", None)
+    restore = getattr(store, "restore_wallet", None)
     async with store.unit_of_work():
         # The record lock serialises concurrent reversals; without it both read the same unreversed set
-        # and each writes a storno.
+        # and each writes a storno. It also fixes the record's entries: only their storage can change.
         if await store.get_record(guid, lock=True) is None:
             raise RecordNotFoundError(f"No fulfillment record with guid {guid}")
 
-        # Read without row locks: the record lock serialises reversals, and wallets are locked before rows.
-        transactions = await store.transactions_for_record(record_guid=guid)
-        reversed_ids = {t.storno_of_id for t in transactions if t.storno_of_id is not None}
-        originals = [t for t in transactions if t.kind != TransactionKind.STORNO and t.id not in reversed_ids]
+        async def read() -> tuple[list[Transaction], list[Transaction]]:
+            # One statement: an entry moving between live and archived storage is seen in exactly one of them.
+            if read_all is None:
+                return await store.transactions_for_record(record_guid=guid), []
+            return await read_all(record_guid=guid)
 
-        wallets = {
-            wallet_id: await _settle(store, wallet, at)
-            for wallet_id, wallet in (await _lock(store, [t.wallet_id for t in originals])).items()
-        }
+        live_entries, archived_entries = await read()
+        archived_ids = {t.wallet_id for t in archived_entries}
+        restored: set = set()
+
+        async def take_archived(wallet_id: object) -> Wallet | None:
+            if restore is None:
+                if wallet_id in archived_ids:
+                    raise UnsupportedOperationError(f"{type(store).__name__} does not implement restore_wallet")
+                return None
+            wallet = await restore(wallet_id=wallet_id)
+            if wallet is not None:
+                restored.add(wallet_id)
+            return wallet
+
+        async def gone(wallet_id: object) -> bool:
+            live_now, archived_now = await read()
+            archived_ids.clear()
+            archived_ids.update(t.wallet_id for t in archived_now)
+            return all(t.wallet_id != wallet_id for t in [*live_now, *archived_now])
+
+        wanted = [t.wallet_id for t in _unreversed([*live_entries, *archived_entries])]
+        live, back = await _hold(store, wanted, take_archived, gone)
+        wallets = {**live, **back}
+        wallets = {wallet_id: await _settle(store, wallet, at) for wallet_id, wallet in wallets.items()}
+        for wallet_id in sorted(restored):
+            wallets[wallet_id] = await _close_superseded(store, wallets[wallet_id], at)
+        # Read again under the wallet locks: every entry to reverse is now in live storage and stays there.
+        originals = [
+            t for t in _unreversed(await store.transactions_for_record(record_guid=guid)) if t.wallet_id in wallets
+        ]
 
         net: dict = {}
         owed: dict = {}
-        unpaired: dict = {}
         for original in originals:
             net[original.wallet_id] = net.get(original.wallet_id, _ZERO) - original.amount
-            if original.kind != TransactionKind.TRANSFER:
-                continue
-            # Archiving a wallet removes its entries from the record, so a leg without its
-            # counterpart means the other wallet is archived.
-            unpaired[abs(original.amount)] = unpaired.get(abs(original.amount), 0) + (1 if original.amount > 0 else -1)
-            if original.amount > 0:
+            if original.kind == TransactionKind.TRANSFER and original.amount > 0:
                 owed[original.wallet_id] = owed.get(original.wallet_id, _ZERO) + original.amount
-            elif original.wallet_id not in wallets:
-                _refuse_archived_source(original.wallet_id)
-        for amount, surplus in unpaired.items():
-            if surplus > 0:
-                _refuse_archived_source(None)
-            if surplus < 0:
-                raise InsufficientBalanceError(
-                    FulfillmentResult(requested=amount, granted=_ZERO, satisfied=False, transactions=[], guid=guid)
-                )
-        for wallet_id, amount in owed.items():
-            wallet = wallets.get(wallet_id)
-            available = max(await effective_balance(store, wallet, at), _ZERO) if wallet is not None else _ZERO
-            if wallet is None or available + net[wallet_id] < 0:
+        for wallet_id in owed:
+            available = max(await effective_balance(store, wallets[wallet_id], at), _ZERO)
+            if available + net[wallet_id] < 0:
                 raise InsufficientBalanceError(
                     FulfillmentResult(
-                        requested=amount if wallet is None else _negated(net[wallet_id]),
+                        requested=_negated(net[wallet_id]),
                         granted=available,
                         satisfied=False,
                         transactions=[],
@@ -641,9 +755,7 @@ async def unfulfill(
                 )
 
         for original in originals:
-            wallet = wallets.get(original.wallet_id)
-            if wallet is None:
-                continue
+            wallet = wallets[original.wallet_id]
             amount = _negated(original.amount)
             await store.create_transaction(
                 wallet_id=wallet.id,
@@ -659,7 +771,12 @@ async def unfulfill(
             if not wallet.reset_config and amount != 0:
                 wallet = replace(wallet, balance=wallet.balance + amount)
                 await store.save_wallet(wallet)
-                wallets[wallet.id] = wallet
+                wallets[original.wallet_id] = wallet
+
+        for wallet_id in sorted(restored):
+            wallet = wallets[wallet_id]
+            if wallet.valid_until is not None and wallet.valid_until <= at:
+                await store.archive_wallet(wallet)
 
 
 async def credit(
@@ -850,6 +967,43 @@ async def open_wallet(
     """
     async with store.unit_of_work():
         return await _open(store, subject, spec, source, effective_date or utcnow())
+
+
+async def _lock_subjects(store: Store, subjects: Iterable[SubjectRef]) -> None:
+    """
+    Lock ``subjects`` with the store's optional ``lock_subject``, in ascending ``str(subject)``; without it, take the
+    membership lock, which serialises every caller.
+    """
+    lock = getattr(store, "lock_subject", None)
+    if lock is None:
+        await store.lock_memberships()
+        return
+    for subject in sorted(set(subjects), key=str):
+        await lock(subject=subject)
+
+
+async def acquire_wallet(store: Store, subject: SubjectRef, spec: WalletSpec, *, source: str) -> Wallet:
+    """
+    The oldest wallet of ``subject`` valid now with the type and currency of ``spec`` and with ``source``; when there
+    is none, a wallet opened from ``spec``, valid from now.
+
+    Concurrent calls for one subject are serialised by the store's ``lock_subject`` (without it, by the membership
+    lock), so they return the same wallet. The returned wallet is not locked.
+
+    Raises :class:`ValueError` when ``spec.valid_until`` is now or earlier: a wallet opened from it would never be
+    valid, and every call would open another one.
+    """
+    if spec.valid_until is not None and spec.valid_until <= utcnow():
+        raise ValueError(f"WalletSpec.valid_until {spec.valid_until.isoformat()} is not in the future")
+    async with store.unit_of_work():
+        await _lock_subjects(store, [subject])
+        # Read after the lock: a wallet a call before this one opened is valid from that call's time.
+        at = utcnow()
+        found = await store.find_wallets(
+            subjects=[subject], wallet_types=[spec.wallet_type], currencies=[spec.currency], at=at
+        )
+        wallet = next((w for w in found if w.source == source), None)
+        return wallet if wallet is not None else await _open(store, subject, spec, source, at)
 
 
 def _keepable(wallet: Wallet, spec: WalletSpec) -> bool:
@@ -1242,6 +1396,75 @@ async def transactions_for_object(store: Store, obj: ObjectRef) -> list[Transact
     return sorted(entries, key=lambda t: (t.created_at, t.id))
 
 
+async def transactions_for_wallet(
+    store: Store, wallet_id: object, *, since: datetime | None = None, until: datetime | None = None
+) -> list[Transaction]:
+    """
+    The ledger entries of a live wallet booked in ``[since, until]``, stornos included, oldest first; ``None`` leaves
+    a bound open. An archived or unknown wallet gives an empty list.
+    """
+    return await store.transactions_for_wallet(
+        wallet_id=wallet_id,
+        since=_EARLIEST if since is None else since,
+        until=_LATEST if until is None else until,
+    )
+
+
+async def transactions_for_subject(
+    store: Store,
+    subject: SubjectRef,
+    *,
+    kinds: Sequence[TransactionKind] | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+) -> list[Transaction]:
+    """
+    The ledger entries of every live wallet ``subject`` holds, valid or not, booked in ``[since, until]`` (``None``
+    leaves a bound open), ordered by ``(created_at, id)``. ``kinds`` limits the entries to those kinds. Wallets of
+    the subject's groups and archived wallets are not included.
+
+    Reads them with the store's optional ``transactions_for_subject`` in one call; without it, wallet by wallet.
+    Raises :class:`~allowances.errors.UnsupportedOperationError` when the store has neither ``transactions_for_subject``
+    nor ``subject_wallet_ids``.
+    """
+    wanted = None if kinds is None else list(dict.fromkeys(TransactionKind(kind) for kind in kinds))
+    since = _EARLIEST if since is None else since
+    until = _LATEST if until is None else until
+    read = getattr(store, "transactions_for_subject", None)
+    if read is not None:
+        return await read(subject=subject, kinds=wanted, since=since, until=until)
+    wallet_ids = getattr(store, "subject_wallet_ids", None)
+    if wallet_ids is None:
+        raise UnsupportedOperationError(f"{type(store).__name__} does not implement transactions_for_subject")
+    entries = []
+    async with store.unit_of_work():
+        for wallet_id in await wallet_ids(subject=subject, actors=False):
+            entries += await store.transactions_for_wallet(wallet_id=wallet_id, since=since, until=until)
+    if wanted is not None:
+        entries = [t for t in entries if t.kind in wanted]
+    return sorted(entries, key=lambda t: (t.created_at, t.id))
+
+
+async def is_reversed(store: Store, guid: uuid.UUID, *, lock: bool = False) -> bool:
+    """
+    Whether every entry of the fulfilment record ``guid``, in live and archived storage, is a storno or has one;
+    ``True`` for a record without entries.
+
+    ``lock=True`` locks the record as :func:`unfulfill` does, until the caller's unit of work ends, so a reversal or
+    replacement decided on the answer is not raced by another one. Raises
+    :class:`~allowances.errors.RecordNotFoundError` for an unknown ``guid`` and
+    :class:`~allowances.errors.UnsupportedOperationError` when the store has no ``all_transactions_for_record``.
+    """
+    read_all = getattr(store, "all_transactions_for_record", None)
+    if read_all is None:
+        raise UnsupportedOperationError(f"{type(store).__name__} does not implement all_transactions_for_record")
+    async with store.unit_of_work():
+        if await store.get_record(guid, lock=lock) is None:
+            raise RecordNotFoundError(f"No fulfillment record with guid {guid}")
+        live, archived = await read_all(record_guid=guid)
+        return not _unreversed([*live, *archived])
+
+
 # -------------------------------------------------------------------------------------------------
 # Membership
 # -------------------------------------------------------------------------------------------------
@@ -1322,10 +1545,83 @@ async def _merge_forms_cycle(store: Store, old: SubjectRef, new: SubjectRef) -> 
     return False
 
 
-async def reassign_subject(store: Store, old: SubjectRef, new: SubjectRef, *, actors: bool = True) -> None:
+def _consolidable(wallet: Wallet, at: datetime) -> bool:
+    """
+    Whether ``wallet`` takes part in consolidation: valid at ``at``, with a stored balance, no allotment and a
+    ``source`` other than ``"plan"`` (a plan switch closes it; an archived plan wallet keeps a validity no switch ends).
+    """
+    return (
+        wallet.source != PLAN_SOURCE and wallet.is_valid_at(at) and not wallet.reset_config and wallet.allotment is None
+    )
+
+
+def _same_kind(a: Wallet, b: Wallet) -> bool:
+    return (a.wallet_type, a.currency, a.source, a.overdraft_limit, a.valid_until) == (
+        b.wallet_type,
+        b.currency,
+        b.source,
+        b.overdraft_limit,
+        b.valid_until,
+    )
+
+
+async def _consolidate(store: Store, old: SubjectRef, new: SubjectRef, locked: dict, at: datetime) -> None:
+    """
+    Settle each consolidable wallet of ``old`` into the oldest consolidable wallet of ``new`` of the same kind and
+    archive it. ``locked`` holds the locked wallets of both subjects by id.
+    """
+    wallets = [await _settle(store, w, at) for w in locked.values() if w.subject in (old, new)]
+    wallets = sorted((w for w in wallets if _consolidable(w, at)), key=lambda w: (w.created_at, w.id))
+    targets = [w for w in wallets if w.subject == new]
+    record = None
+    for source in (w for w in wallets if w.subject == old):
+        index = next((i for i, target in enumerate(targets) if _same_kind(source, target)), None)
+        if index is None:
+            continue
+        target = targets[index]
+        if source.balance != 0:
+            record = record or await store.get_or_create_record()
+            for wallet, amount in ((source, _negated(source.balance)), (target, source.balance)):
+                await store.create_transaction(
+                    wallet_id=wallet.id,
+                    kind=TransactionKind.TRANSFER,
+                    amount=amount,
+                    record_guid=record.guid,
+                    at=at,
+                    actor=new,
+                )
+            balance = target.balance + source.balance
+            first_overdraft = target.first_overdraft_at
+            if balance < 0:
+                dates = [d for d in (target.first_overdraft_at, source.first_overdraft_at) if d is not None]
+                first_overdraft = min(dates, default=at)
+            target = replace(target, balance=balance, first_overdraft_at=first_overdraft)
+            await store.save_wallet(target)
+            targets[index] = target
+        # The emptied wallet keeps its validity: a reversal of an entry on it restores it with the refund.
+        emptied = replace(source, balance=_ZERO)
+        await store.save_wallet(emptied)
+        await store.archive_wallet(emptied)
+
+
+async def reassign_subject(
+    store: Store, old: SubjectRef, new: SubjectRef, *, actors: bool = True, consolidate: bool = False
+) -> None:
     """
     Move every wallet, modifier and membership of ``old`` to ``new``, and with ``actors`` the actor of every ledger
     entry made by ``old``, in one unit of work. ``old == new`` changes nothing.
+
+    With ``consolidate``, a wallet of ``old`` valid now is first settled into the oldest wallet of ``new`` of the same
+    type, currency, source, ``overdraft_limit`` and ``valid_until``: its balance, negative too, moves there as a pair of
+    ``TRANSFER`` entries with the actor ``new``, and the emptied wallet is archived with its validity unchanged, so
+    :func:`unfulfill` of an earlier entry on it restores it under ``new``. Plan wallets (``source == "plan"``), windowed
+    wallets and wallets with an ``allotment`` are not consolidated; they move like the others, and the next
+    :func:`plan_switch` of ``new`` closes the plan wallets.
+
+    The wallets of ``old`` (with ``actors`` also those holding an entry made by ``old``, with ``consolidate`` also the
+    live wallets of ``new``) are locked one at a time in ascending id, archived ones with the store's optional
+    ``archived_wallet_ids`` and ``lock_archived_wallet``, so an :func:`unfulfill` that restores an archived wallet of
+    ``old`` waits for the merge and restores it under ``new``.
 
     Raises :class:`~allowances.errors.MembershipCycleError` when the merged memberships would form a cycle, and
     :class:`~allowances.errors.UnsupportedOperationError` when the store has no ``subject_wallet_ids`` or
@@ -1338,8 +1634,33 @@ async def reassign_subject(store: Store, old: SubjectRef, new: SubjectRef, *, ac
     if wallet_ids is None or reassign is None:
         raise UnsupportedOperationError(f"{type(store).__name__} does not implement reassign_subject")
     async with store.unit_of_work():
+        await _lock_subjects(store, [old, new])
         await store.lock_memberships()
         if await _merge_forms_cycle(store, old, new):
             raise MembershipCycleError(f"{old} cannot be merged into {new}: their memberships would form a cycle")
-        await _lock(store, await wallet_ids(subject=old, actors=actors))
+        read_archived = getattr(store, "archived_wallet_ids", None)
+        take_archived = getattr(store, "lock_archived_wallet", None)
+
+        async def held_by_old() -> list[object]:
+            ids = await wallet_ids(subject=old, actors=actors)
+            if read_archived is not None and take_archived is not None:
+                ids = [*ids, *await read_archived(subject=old, actors=actors)]
+            return ids
+
+        async def gone(wallet_id: object) -> bool:
+            return wallet_id not in await held_by_old()
+
+        ids = await held_by_old()
+        if consolidate:
+            ids = [*ids, *await wallet_ids(subject=new, actors=False)]
+        # Archived wallets are locked with the live ones, in one ascending pass, so a concurrent unfulfill does not
+        # restore one under ``old`` while the merge runs.
+        locked, _ = await _hold(
+            store,
+            ids,
+            (lambda wallet_id: take_archived(wallet_id=wallet_id)) if take_archived is not None else None,
+            gone,
+        )
+        if consolidate:
+            await _consolidate(store, old, new, locked, utcnow())
         await reassign(old=old, new=new, actors=actors)

@@ -44,9 +44,8 @@ wallet they drew from.
 **Credits reverse the same way.** A [`credit`](/guide/credits-and-budgets) filed under a guid gets a negative storno,
 which takes the amount back out of the wallet, below zero if part of it has been spent.
 
-**Archived wallets are skipped**, except the wallets of a [transfer](#reversing-a-transfer). If a wallet was drained to
-zero and [archived](/guide/plans-and-archival), it is no longer in live storage; the call succeeds and writes no storno
-for it.
+**Archived wallets get their stornos too**; see [Reversing entries of archived
+wallets](#reversing-entries-of-archived-wallets).
 
 **The storno records who reversed it.** `unfulfill(guid, actor=support_agent)` puts that actor on every storno entry;
 the original entries keep theirs. Each storno carries a copy of the reversed entry's
@@ -60,12 +59,32 @@ and `unfulfill(result.guid)` reverses both: the amount goes back to the source a
 The target has to still hold the amount. The check nets every storno of the record on the target, so consumption paid
 from the transferred amount under the same guid is given back first. When the target's balance
 (`max(effective_balance, 0)`) plus that net change is below zero (part of the amount has been spent under another
-guid), or the target has been archived, `unfulfill` raises `InsufficientBalanceError` and writes nothing, for that
-transfer and for everything else under the same guid. To return the unspent part, make a new `transfer` in the
-opposite direction.
+guid), `unfulfill` raises `InsufficientBalanceError` and writes nothing, for that transfer and for everything else
+under the same guid. To return the unspent part, make a new `transfer` in the opposite direction.
 
-The source has to still exist. When it has been archived since (drained to zero by later consumption), `unfulfill`
-raises `WalletNotFoundError` and writes nothing.
+An archived source or target is restored like any [archived wallet](#reversing-entries-of-archived-wallets); the check
+uses the restored target's balance, so an expired target gives back what it had left when it expired.
+
+## Reversing entries of archived wallets
+
+A storno is always written to the wallet of the entry it reverses. When that wallet has been
+[archived](/guide/plans-and-archival#archival) (drained, expired, or settled by a [consolidating
+merge](/guide/merging-subjects#consolidating-wallets)), `unfulfill` restores it to live storage with its ledger, under
+the same id, and writes the storno there:
+
+- A wallet still valid at the reversal (`valid_until` empty or later) stays live, and the refunded amount can be spent
+  again. A drained wallet is archived again by a later sweep, once it is drained and idle for the refund window.
+- A wallet whose validity has ended is archived again in the same unit of work, storno included. The ledger shows the
+  reversal; the amount stays expired.
+- A plan wallet (`source="plan"`) without `valid_until` whose holder has a plan wallet of the same type and currency
+  opened after it, valid at the reversal, has been replaced by a plan switch. It is closed at that wallet's opening
+  time, as the switch closes a plan wallet, and archived again like an expired wallet: the refund stays expired.
+  Wallets drained and archived by 0.5.2 and earlier are such wallets.
+
+Entries of archived wallets are read with the store's optional `all_transactions_for_record`, and a wallet is
+restored with its optional `restore_wallet` (both in every bundled store). A custom store without
+`all_transactions_for_record` reverses only live entries; a store without `restore_wallet` raises
+`UnsupportedOperationError` when an entry to reverse is on an archived wallet, and writes nothing.
 
 ::: warning Reversing across a window boundary
 For a [sliding-window](/guide/sliding-windows) wallet, a reversal inside the same window cancels the consumption. After
@@ -89,7 +108,35 @@ net = sum((entry.amount for entry in entries), Decimal("0"))   # -3 after the us
 The Django shortcut takes the model instance: `await transactions_for_object(message)`.
 
 Stornos are found through the entries they reverse, so a reversal shows up under the object even though `attach` ran
-before it. Entries of [archived](/guide/plans-and-archival) wallets are no longer in live storage and are not returned.
+before it. Entries of [archived](/guide/plans-and-archival#archival) wallets are no longer in live storage and are not
+returned.
+
+## Reading the ledger
+
+`transactions_for_wallet` returns a wallet's entries and `transactions_for_subject` those of every wallet a subject
+holds, both optionally limited to `[since, until]`; `transactions_for_subject` also by kind. Every entry names its
+counterpart in both directions: a storno its original in `storno_of_id`, an original its storno in `reversed_by_id`.
+A statement lists each transfer with its state without pairing entries by hand:
+
+```python
+legs = await transactions_for_subject(store, club, kinds=[TransactionKind.TRANSFER])
+for leg in legs:
+    print(leg.created_at, leg.amount, leg.actor, "reversed" if leg.reversed_by_id else "")
+```
+
+`is_reversed(store, guid)` tells whether every entry under a guid, live or archived, has been reversed. With `lock=True`
+inside the caller's unit of work it serialises with `unfulfill` of the same guid, so a settlement that replaces a
+reservation decides once:
+
+```python
+async with store.unit_of_work():
+    if not await is_reversed(store, guid, lock=True):
+        await unfulfill(store, guid)
+        await fulfill(store, "send_sms", actual, subjects, provider, metadata=metadata)
+```
+
+Archiving a wallet does not change the answer: an entry of an archived wallet counts until `unfulfill` writes its
+storno, which it does also on [archived wallets](#reversing-entries-of-archived-wallets).
 
 ## Recovery sweep
 

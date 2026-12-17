@@ -1,5 +1,78 @@
 # Changelog
 
+## 0.5.3 — 2026-12-16
+
+### Added
+
+- `reassign_subject(..., consolidate=False)`: with `consolidate=True` a wallet of `old` valid now is settled into the
+  oldest wallet of `new` valid now with the same wallet type, currency, `source`, `overdraft_limit` and `valid_until`:
+  its balance, negative too, moves there as a pair of `TRANSFER` entries under one fulfilment record with the actor
+  `new` (a target that becomes negative keeps the earlier `first_overdraft_at` of the two wallets, or gets now; it may
+  end below `-overdraft_limit` and then takes no further overdraft until its balance is back above the limit), and the
+  emptied wallet is archived with its validity unchanged, so `unfulfill` of an earlier entry on it restores it.
+  Plan wallets (`source == "plan"`; the next `plan_switch` of `new` closes them), windowed wallets, wallets with an
+  `allotment`, and closed or expired wallets are not settled and move unchanged. The live wallets of `new` are locked
+  together with `old`'s, in ascending id. Also in `allowances.sync` and the Django shortcuts.
+- `acquire_wallet(store, subject, spec, *, source)` (also in `allowances.sync` and the Django shortcuts): the oldest
+  wallet of `subject` valid now with the type and currency of `spec` and with `source`, or a wallet opened from `spec`.
+  Concurrent calls for one subject return the same wallet. Works inside the caller's unit of work. Raises `ValueError`
+  when `spec.valid_until` is not in the future.
+- `transactions_for_wallet(store, wallet_id, *, since=None, until=None)`,
+  `transactions_for_subject(store, subject, *, kinds=None, since=None, until=None)` and
+  `is_reversed(store, guid, *, lock=False)` (with `allowances.sync` twins and Django shortcuts): read a wallet's or a
+  subject's ledger without pairing stornos by hand, and check, optionally under the record lock, whether every entry
+  under a guid, live or archived, has been reversed.
+- `Transaction.reversed_by_id`: the id of the storno that reverses the entry. The bundled stores fill it on every entry
+  they read, in the same query. A custom store that leaves it `None` shows no entry as reversed.
+- Store port: optional method `lock_subject(*, subject)`, not a member of the `Store` protocol. `MemoryStore`, both
+  Django stores and `AdormStore` implement it (the Django and adorm stores lock an `AllowancesLock` row per subject,
+  created on first use). Without it `acquire_wallet` takes `lock_memberships()` instead.
+- Store port: optional methods `all_transactions_for_record(*, record_guid)` (the live and the archived entries of a
+  record, archived ones with their live ids, read in one statement; needed by `is_reversed`, read by `unfulfill`),
+  `restore_wallet(*, wallet_id)` (moves an archived wallet and its entries back to live storage under their ids; needed
+  by `unfulfill` for an entry of an archived wallet), `find_drained_wallets(*, idle_since)` (read by
+  `archive_expired_wallets`), `archived_wallet_ids(*, subject, actors)` and `lock_archived_wallet(*, wallet_id)`
+  (`reassign_subject` locks archived wallets of `old` with them, so a concurrent reversal restores such a wallet under
+  `new`) and
+  `transactions_for_subject(*, subject, kinds, since, until)` (one read for `transactions_for_subject`; without it the
+  engine reads wallet by wallet through `subject_wallet_ids`). `MemoryStore`, both Django stores and `AdormStore`
+  implement them.
+- `archive_expired_wallets(..., refund_window=DEFAULT_REFUND_WINDOW)`: also archives drained wallets (balance zero or
+  below, at least one ledger entry, no `reset_config`, `overdraft_limit`, `allotment` or scheduled plan switch, a
+  `source` other than `"plan"`: a plan switch closes a plan wallet, and it is archived once expired) whose
+  last ledger entry is `refund_window` or more before `at`. `DEFAULT_REFUND_WINDOW` (30 days) is exported by
+  `allowances` and `allowances.sync`; the Django shortcuts take `refund_window=` and default to
+  `settings.ALLOWANCES_REFUND_WINDOW`.
+- `reassign_subject` locks both subjects (`lock_subject`, ascending `str(subject)`) before the membership lock and its
+  wallets, so an `acquire_wallet` for either subject waits for the merge and a unit of work that calls `acquire_wallet`
+  and then `add_member` does not deadlock with it. The lock order across subjects, the membership lock, fulfilment
+  records, wallets and ledger entries is documented as one global order (API reference, "Lock order").
+
+### Changed
+
+- A wallet drained to zero is no longer archived by the draw that drains it; it stays live (listed by
+  `effective_allowances`, returned by `acquire_wallet`, accepted by `credit` and `transfer`) until
+  `archive_expired_wallets` archives it after the refund window.
+
+### Fixed
+
+- `unfulfill` writes the storno of an entry whose wallet has been archived (drained, expired, or settled by a
+  consolidating merge) instead of skipping it, and reverses a transfer whose source or target has been archived instead
+  of raising `WalletNotFoundError` or `InsufficientBalanceError`. The wallet is restored to live storage with its
+  ledger; when it is still valid at the reversal it stays live and the refunded amount can be spent again, otherwise it
+  is archived again with the storno. The check that a transfer's target still holds the amount uses the restored
+  wallet's balance. The record's live and archived entries are read in one statement and its wallets are taken one at a
+  time in ascending id (a live one locked, an archived one restored), so concurrent reversals, archival and fulfilments
+  over the same wallets neither skip nor repeat a storno nor deadlock.
+  A restored plan wallet without `valid_until` (a drained plan wallet archived by 0.5.2) whose holder has a plan
+  wallet of the same type and currency opened after it is closed at that wallet's opening time and archived again, so
+  the refund stays expired and the holder keeps one valid plan wallet.
+- `InsufficientBalanceError.result.modifier_applied` from `fulfill` is the applied modifier factor, as `peek` reports
+  it, instead of always `None`.
+- `overdraft_limit` bounds the wallet's balance: the overdraft pass of `fulfill` and `peek` takes at most
+  `balance + overdraft_limit`. Before, every call could take the full limit again and leave the balance below
+  `-overdraft_limit`.
+
 ## 0.5.2 — 2026-12-07
 
 ### Added

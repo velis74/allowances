@@ -18,14 +18,16 @@ from __future__ import annotations
 
 import uuid
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Sequence
+
+from django.conf import settings
 
 from allowances import engine
 from allowances.definitions import DefinitionProvider
 from allowances.store import Store
-from allowances.types import Allowance, FulfillmentResult, Transaction, Wallet, WalletSpec, WalletType
-from allowances_django.config import default_store
+from allowances.types import Allowance, FulfillmentResult, Transaction, TransactionKind, Wallet, WalletSpec, WalletType
+from allowances_django.config import default_store, REFUND_WINDOW_SETTING
 from allowances_django.permissions import PermissionProvider
 from allowances_django.providers import SettingsProvider
 from allowances_django.subjects import object_ref, subject_ref, subject_refs
@@ -106,6 +108,40 @@ async def transactions_for_object(obj, *, store: Store | None = None) -> list[Tr
     and the stornos that reverse them; see :func:`allowances.engine.transactions_for_object`.
     """
     return await engine.transactions_for_object(get_store(store), object_ref(obj))
+
+
+async def transactions_for_wallet(
+    wallet, *, since: datetime | None = None, until: datetime | None = None, store: Store | None = None
+) -> list[Transaction]:
+    """
+    The ledger entries of ``wallet`` (a wallet, a wallet row or its id) booked in ``[since, until]``, oldest first;
+    see :func:`allowances.engine.transactions_for_wallet`.
+    """
+    return await engine.transactions_for_wallet(get_store(store), _wallet_id(wallet), since=since, until=until)
+
+
+async def transactions_for_subject(
+    subject,
+    *,
+    kinds: Sequence[TransactionKind] | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    store: Store | None = None,
+) -> list[Transaction]:
+    """
+    The ledger entries of every live wallet ``subject`` (a model instance or ``SubjectRef``) holds, oldest first;
+    see :func:`allowances.engine.transactions_for_subject`.
+    """
+    return await engine.transactions_for_subject(
+        get_store(store), subject_ref(subject), kinds=kinds, since=since, until=until
+    )
+
+
+async def is_reversed(guid: uuid.UUID, *, lock: bool = False, store: Store | None = None) -> bool:
+    """
+    Whether every entry under ``guid``, live and archived, is reversed; see :func:`allowances.engine.is_reversed`.
+    """
+    return await engine.is_reversed(get_store(store), guid, lock=lock)
 
 
 async def unfulfill(guid: uuid.UUID, *, at: datetime | None = None, actor=None, store: Store | None = None) -> None:
@@ -207,6 +243,14 @@ async def open_wallet(
     )
 
 
+async def acquire_wallet(subject, spec: WalletSpec, *, source: str, store: Store | None = None) -> Wallet:
+    """
+    The oldest wallet of ``subject`` valid now with the type and currency of ``spec`` and with ``source``, or one opened
+    from ``spec``; see :func:`allowances.engine.acquire_wallet`.
+    """
+    return await engine.acquire_wallet(get_store(store), subject_ref(subject), spec, source=source)
+
+
 async def plan_switch(
     subjects: dict,
     open_wallets: Sequence[WalletSpec],
@@ -226,9 +270,17 @@ async def cancel_scheduled_switch(subjects: dict, *, store: Store | None = None)
     return await engine.cancel_scheduled_switch(get_store(store), subject_refs(subjects))
 
 
-async def archive_expired_wallets(at: datetime | None = None, *, store: Store | None = None) -> int:
-    """Archive wallets whose ``valid_until`` is at or before ``at``. Returns how many were archived."""
-    return await engine.archive_expired_wallets(get_store(store), at)
+async def archive_expired_wallets(
+    at: datetime | None = None, *, refund_window: timedelta | None = None, store: Store | None = None
+) -> int:
+    """
+    Archive wallets whose ``valid_until`` is at or before ``at``, and drained wallets idle for ``refund_window``
+    (default ``settings.ALLOWANCES_REFUND_WINDOW``, else :data:`allowances.engine.DEFAULT_REFUND_WINDOW`); see
+    :func:`allowances.engine.archive_expired_wallets`. Returns how many were archived.
+    """
+    if refund_window is None:
+        refund_window = getattr(settings, REFUND_WINDOW_SETTING, engine.DEFAULT_REFUND_WINDOW)
+    return await engine.archive_expired_wallets(get_store(store), at, refund_window=refund_window)
 
 
 async def find_unattached_fulfillment_records(older_than: datetime | None = None, *, store: Store | None = None):
@@ -266,12 +318,17 @@ async def remove_member(member, group, *, store: Store | None = None) -> bool:
     return await engine.remove_member(get_store(store), subject_ref(member), subject_ref(group))
 
 
-async def reassign_subject(old, new, *, actors: bool = True, store: Store | None = None) -> None:
+async def reassign_subject(
+    old, new, *, actors: bool = True, consolidate: bool = False, store: Store | None = None
+) -> None:
     """
     Move every wallet, modifier and membership of ``old`` (a model instance) to ``new``, and with ``actors`` every
-    ledger entry made on behalf of ``old``; see :func:`allowances.engine.reassign_subject`.
+    ledger entry made on behalf of ``old``; with ``consolidate``, settle ``old``'s wallets into ``new``'s wallets of the
+    same kind first. See :func:`allowances.engine.reassign_subject`.
     """
-    await engine.reassign_subject(get_store(store), subject_ref(old), subject_ref(new), actors=actors)
+    await engine.reassign_subject(
+        get_store(store), subject_ref(old), subject_ref(new), actors=actors, consolidate=consolidate
+    )
 
 
 async def groups_of(obj, *, store: Store | None = None) -> list:

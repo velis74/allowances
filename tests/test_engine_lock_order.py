@@ -1,6 +1,6 @@
 """
-Every engine operation that locks wallets locks all of them in one ``lock_wallets`` call and takes
-no other wallet lock.
+Every engine operation that locks wallets locks them in ascending id: in one ``lock_wallets`` call, or, where it also
+takes archived wallets (``unfulfill``), one wallet per call.
 """
 
 from datetime import timedelta
@@ -85,7 +85,7 @@ async def test_fulfill_locks_every_candidate_in_one_call(store, provider):
     assert store.locks == [sorted([user.id, team.id])]
 
 
-async def test_unfulfill_locks_every_wallet_of_the_record_in_one_call(store, provider):
+async def test_unfulfill_locks_the_wallets_of_the_record_one_at_a_time_in_ascending_id(store, provider):
     user = await open_wallet(store, USER, balance="10")
     team = await open_wallet(store, TEAM, balance="1", overdraft_limit=Decimal("0"))
     result = await fulfill(store, "team_first", 3, {"user": USER, "team": TEAM}, provider)
@@ -93,7 +93,7 @@ async def test_unfulfill_locks_every_wallet_of_the_record_in_one_call(store, pro
 
     await unfulfill(store, result.guid)
 
-    assert store.locks == [sorted([user.id, team.id])]
+    assert store.locks == [[wallet_id] for wallet_id in sorted([user.id, team.id])]
 
 
 async def test_transfer_locks_both_wallets_in_one_call(store):

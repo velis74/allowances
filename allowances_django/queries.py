@@ -16,7 +16,7 @@ from typing import Sequence
 
 from django.core.exceptions import ValidationError
 from django.db import connections, IntegrityError, OperationalError, transaction as db_transaction
-from django.db.models import Q, Sum
+from django.db.models import BooleanField, F, OuterRef, Q, Subquery, Sum, Value
 
 from allowances.types import (
     FulfillmentRecord as CoreRecord,
@@ -28,6 +28,8 @@ from allowances.types import (
     Wallet as CoreWallet,
     WalletType,
 )
+from allowances_django.ledger_rows import RECORD_COLUMNS, record_transactions
+from allowances_django.locks import MEMBERSHIP_LOCK_NAME, subject_lock_name
 from allowances_django.models import (
     AllowancesLock,
     FulfillmentRecord,
@@ -39,9 +41,6 @@ from allowances_django.models import (
     WalletArchive,
 )
 from allowances_django.subjects import resolve
-
-#: Name of the :class:`~allowances_django.models.AllowancesLock` row that serialises membership changes.
-MEMBERSHIP_LOCK_NAME = "membership"
 
 
 def _validity_q(at: datetime) -> Q:
@@ -109,8 +108,36 @@ def to_wallet(row: Wallet) -> CoreWallet:
     )
 
 
+def archived_to_wallet(row: WalletArchive) -> CoreWallet:
+    """Archive row to value object, with the id the wallet had in live storage."""
+    return CoreWallet(
+        id=row.original_wallet_id,
+        subject=SubjectRef(row.subject_type, row.subject_id),
+        wallet_type=WalletType(row.wallet_type),
+        currency=row.currency,
+        balance=row.final_balance,
+        created_at=row.original_created_at,
+        valid_from=row.valid_from,
+        valid_until=row.valid_until,
+        overdraft_limit=row.overdraft_limit,
+        first_overdraft_at=row.first_overdraft_at,
+        reset_config=row.reset_config,
+        source=row.source,
+        allotment=row.allotment,
+    )
+
+
+def _with_reversed_by(qs):
+    """``qs`` with ``reversed_by_id``, the id of the row's storno, read in the same query."""
+    stornos = Transaction.objects.filter(storno_of=OuterRef("pk")).values("pk")[:1]
+    return qs.annotate(reversed_by_id=Subquery(stornos))
+
+
 def to_transaction(row: Transaction, record_guid: uuid.UUID | None = None) -> CoreTransaction:
-    """Row to value object. A given ``record_guid`` is used instead of following the record foreign key."""
+    """
+    Row to value object. A given ``record_guid`` is used instead of following the record foreign key.
+    ``reversed_by_id`` comes from the :func:`_with_reversed_by` annotation; ``None`` without it.
+    """
     if record_guid is None and row.record_id is not None:
         record_guid = row.record.guid
     return CoreTransaction(
@@ -125,6 +152,7 @@ def to_transaction(row: Transaction, record_guid: uuid.UUID | None = None) -> Co
         obj=ObjectRef(row.object_type, row.object_id) if row.object_type else None,
         actor=SubjectRef(row.actor_type, row.actor_id) if row.actor_type else None,
         metadata=row.metadata,
+        reversed_by_id=getattr(row, "reversed_by_id", None),
     )
 
 
@@ -325,6 +353,84 @@ class DjangoQueries:
             self._qs(Transaction).filter(pk__in=storno_ids).delete()
         row.delete()
 
+    def restore_wallet(self, *, wallet_id: object) -> CoreWallet | None:
+        ids = _wallet_pks([wallet_id])
+        archive = _locked(self._qs(WalletArchive).filter(original_wallet_id__in=ids).order_by("id")).first()
+        if archive is None:
+            return None
+        row = Wallet(
+            pk=archive.original_wallet_id,
+            subject_type=archive.subject_type,
+            subject_id=archive.subject_id,
+            wallet_type=archive.wallet_type,
+            currency=archive.currency,
+            balance=archive.final_balance,
+            valid_from=archive.valid_from,
+            valid_until=archive.valid_until,
+            overdraft_limit=archive.overdraft_limit,
+            first_overdraft_at=archive.first_overdraft_at,
+            reset_config=archive.reset_config,
+            source=archive.source,
+            allotment=archive.allotment,
+            created_at=archive.original_created_at,
+        )
+        row.save(using=self.using, force_insert=True)
+
+        copies = list(
+            self._qs(TransactionArchive)
+            .filter(original_wallet_id=archive.original_wallet_id)
+            .annotate(storno_of_original_id=F("storno_of__original_transaction_id"))
+            .order_by("original_created_at", "original_transaction_id")
+        )
+        self._qs(Transaction).bulk_create(
+            [
+                Transaction(
+                    pk=copy.original_transaction_id,
+                    wallet_id=row.pk,
+                    record_id=copy.record_id,
+                    kind=copy.kind,
+                    amount=copy.amount,
+                    feature=copy.feature,
+                    object_type=copy.object_type,
+                    object_id=copy.object_id,
+                    actor_type=copy.actor_type,
+                    actor_id=copy.actor_id,
+                    metadata=copy.metadata,
+                    created_at=copy.original_created_at,
+                )
+                for copy in copies
+            ]
+        )
+        # Storno links, set once every original row exists.
+        for copy in copies:
+            if copy.storno_of_original_id is not None:
+                self._qs(Transaction).filter(pk=copy.original_transaction_id).update(
+                    storno_of_id=copy.storno_of_original_id
+                )
+
+        self._qs(TransactionArchive).filter(pk__in=[copy.pk for copy in copies]).update(storno_of=None)
+        self._qs(TransactionArchive).filter(pk__in=[copy.pk for copy in copies]).delete()
+        self._qs(WalletArchive).filter(pk=archive.pk).delete()
+        return to_wallet(row)
+
+    def find_drained_wallets(self, *, idle_since: datetime) -> list[CoreWallet]:
+        newest = Transaction.objects.filter(wallet=OuterRef("pk")).order_by("-created_at").values("created_at")[:1]
+        qs = (
+            self._qs(Wallet)
+            .filter(
+                Q(reset_config__isnull=True) | Q(reset_config={}),
+                Q(scheduled__isnull=True) | Q(scheduled={}),
+                balance__lte=0,
+                overdraft_limit__isnull=True,
+                allotment__isnull=True,
+            )
+            .exclude(source=PLAN_SOURCE)
+            .annotate(last_entry_at=Subquery(newest))
+            .filter(last_entry_at__lte=idle_since)
+            .order_by("created_at", "id")
+        )
+        return [to_wallet(row) for row in qs]
+
     # -- ledger --------------------------------------------------------------------------------
 
     def sum_transactions(self, *, wallet_id: object, since: datetime, until: datetime) -> Decimal:
@@ -337,12 +443,30 @@ class DjangoQueries:
 
     def transactions_for_wallet(self, *, wallet_id: object, since: datetime, until: datetime) -> list[CoreTransaction]:
         qs = (
-            self._qs(Transaction)
+            _with_reversed_by(self._qs(Transaction))
             .filter(wallet_id=wallet_id, created_at__gte=since, created_at__lte=until)
             .select_related("record")
             .order_by("created_at", "id")
         )
         return [to_transaction(row) for row in qs]
+
+    def transactions_for_subject(
+        self,
+        *,
+        subject: SubjectRef,
+        kinds: Sequence[TransactionKind] | None,
+        since: datetime,
+        until: datetime,
+    ) -> list[CoreTransaction]:
+        qs = _with_reversed_by(self._qs(Transaction)).filter(
+            wallet__subject_type=subject.type,
+            wallet__subject_id=subject.id,
+            created_at__gte=since,
+            created_at__lte=until,
+        )
+        if kinds is not None:
+            qs = qs.filter(kind__in=[str(kind) for kind in kinds])
+        return [to_transaction(row) for row in qs.select_related("record").order_by("created_at", "id")]
 
     def create_transaction(
         self,
@@ -378,14 +502,35 @@ class DjangoQueries:
         if record_id is None:
             return []
         # Filter on record_id, not record__guid: no join, so FOR UPDATE locks only transaction rows.
-        qs = self._qs(Transaction).filter(record_id=record_id).order_by("created_at", "id")
+        qs = _with_reversed_by(self._qs(Transaction)).filter(record_id=record_id).order_by("created_at", "id")
         if lock:
             qs = _locked(qs)
         return [to_transaction(row, record_guid=record_guid) for row in qs]
 
+    def all_transactions_for_record(
+        self, *, record_guid: uuid.UUID
+    ) -> tuple[list[CoreTransaction], list[CoreTransaction]]:
+        record_id = self._record_id(record_guid)
+        if record_id is None:
+            return [], []
+        live = (
+            self._qs(Transaction)
+            .filter(record_id=record_id)
+            .annotate(row=F("id"), archived=Value(False, output_field=BooleanField()))
+            .values_list("id", "wallet_id", "created_at", *RECORD_COLUMNS)
+        )
+        archived = (
+            self._qs(TransactionArchive)
+            .filter(record_id=record_id)
+            .annotate(row=F("id"), archived=Value(True, output_field=BooleanField()))
+            .values_list("original_transaction_id", "original_wallet_id", "original_created_at", *RECORD_COLUMNS)
+        )
+        # One statement: a transaction moved between the storages meanwhile is read in exactly one part.
+        return record_transactions(list(live.union(archived, all=True)), record_guid)
+
     def transactions_for_object(self, *, obj: ObjectRef) -> list[CoreTransaction]:
         qs = (
-            self._qs(Transaction)
+            _with_reversed_by(self._qs(Transaction))
             .filter(object_type=obj.type, object_id=obj.id)
             .select_related("record")
             .order_by("created_at", "id")
@@ -470,30 +615,37 @@ class DjangoQueries:
         rows = self._qs(Membership).filter(query).order_by("created_at", "id")
         return [(SubjectRef(row.member_type, row.member_id), SubjectRef(row.group_type, row.group_id)) for row in rows]
 
-    def lock_memberships(self) -> None:
+    def _lock_row(self, name: str) -> None:
         """
-        Lock the ``AllowancesLock`` row ``"membership"`` with ``SELECT ... FOR UPDATE`` until the unit of
-        work ends. On SQLite, IMMEDIATE transactions serialise writers and no row is locked. No advisory
-        lock: it exists only on PostgreSQL.
+        Lock the ``AllowancesLock`` row ``name`` with ``SELECT ... FOR UPDATE`` until the unit of work ends; a missing
+        row is created in the unit of work and locked. On SQLite, IMMEDIATE transactions serialise writers and no row
+        is locked. No advisory lock: it exists only on PostgreSQL.
 
-        Migration 0004 creates the row; a missing row (for example after the table was flushed) is created
-        in the unit of work. When a concurrent unit of work created it and the isolation level hides it
-        (REPEATABLE READ, SERIALIZABLE), :class:`~django.db.OperationalError` is raised; a retry succeeds.
+        When a concurrent unit of work created the row and the isolation level hides it (REPEATABLE READ,
+        SERIALIZABLE), :class:`~django.db.OperationalError` is raised; a retry succeeds.
         """
-        rows = self._qs(AllowancesLock).filter(name=MEMBERSHIP_LOCK_NAME)
+        rows = self._qs(AllowancesLock).filter(name=name)
         if not connections[rows.db].features.has_select_for_update:
             return
         if list(rows.select_for_update().values_list("pk", flat=True)):
             return
         try:
             with db_transaction.atomic(using=rows.db):
-                self._qs(AllowancesLock).create(name=MEMBERSHIP_LOCK_NAME)
+                self._qs(AllowancesLock).create(name=name)
         except IntegrityError:
             # Created by a concurrent unit of work: wait for its lock.
             if not list(rows.select_for_update().values_list("pk", flat=True)):
                 raise OperationalError(
-                    f"AllowancesLock row {MEMBERSHIP_LOCK_NAME!r} exists but is not visible in this transaction; retry."
+                    f"AllowancesLock row {name!r} exists but is not visible in this transaction; retry."
                 ) from None
+
+    def lock_memberships(self) -> None:
+        """Lock the ``AllowancesLock`` row ``"membership"`` (created by migration 0004) with :meth:`_lock_row`."""
+        self._lock_row(MEMBERSHIP_LOCK_NAME)
+
+    def lock_subject(self, *, subject: SubjectRef) -> None:
+        """Lock the ``AllowancesLock`` row :func:`subject_lock_name` of ``subject`` with :meth:`_lock_row`."""
+        self._lock_row(subject_lock_name(subject))
 
     # -- merging subjects ------------------------------------------------------------------------
 
@@ -506,8 +658,22 @@ class DjangoQueries:
             ids.update(acted.values_list("wallet_id", flat=True).distinct())
         return sorted(ids)
 
+    def archived_wallet_ids(self, *, subject: SubjectRef, actors: bool) -> list[object]:
+        held = self._qs(WalletArchive).filter(subject_type=subject.type, subject_id=subject.id)
+        ids = set(held.values_list("original_wallet_id", flat=True))
+        if actors:
+            acted = self._qs(TransactionArchive).filter(actor_type=subject.type, actor_id=subject.id)
+            ids.update(acted.values_list("original_wallet_id", flat=True).distinct())
+        return sorted(ids)
+
+    def lock_archived_wallet(self, *, wallet_id: object) -> CoreWallet | None:
+        ids = _wallet_pks([wallet_id])
+        rows = list(_locked(self._qs(WalletArchive).filter(original_wallet_id__in=ids).order_by("id")))
+        return archived_to_wallet(rows[0]) if rows else None
+
     def reassign_subject(self, *, old: SubjectRef, new: SubjectRef, actors: bool) -> None:
-        for model in (Wallet, WalletArchive, LicenseModifier):
+        # Archive rows first: an update that waits for a concurrent restore_wallet then finds the restored live row.
+        for model in (WalletArchive, Wallet, LicenseModifier):
             self._qs(model).filter(subject_type=old.type, subject_id=old.id).update(
                 subject_type=new.type, subject_id=new.id
             )

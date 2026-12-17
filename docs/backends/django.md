@@ -124,7 +124,7 @@ Eight, all prefixed `allowances_` (the app label is `allowances`, not `allowance
 | `allowances_fulfillmentrecord` | One row per business operation |
 | `allowances_licensemodifier` | Cost modifiers |
 | `allowances_membership` | Direct memberships of subjects in groups |
-| `allowances_walletarchive` | Spent-out and expired wallets |
+| `allowances_walletarchive` | Drained and expired wallets |
 | `allowances_transactionarchive` | Their entries |
 | `allowances_allowanceslock` | Named rows locked to serialise membership changes |
 
@@ -174,6 +174,15 @@ locking only the transaction rows would let two concurrent reversals read the sa
 them before the wallets would invert the order a wallet's archival takes when it deletes them. The unique constraint
 on `storno_of` additionally rejects a second storno of the same transaction.
 
+`unfulfill` reads the record's live and archived transactions in one `UNION ALL` statement, so a wallet archived or
+restored by a concurrent operation is seen in exactly one of the tables. It then takes the wallets one at a time in
+ascending id: a live wallet with `lock_wallets`, an archived one with `restore_wallet`, which locks the `WalletArchive`
+row (`SELECT ... FOR UPDATE`), inserts the wallet and its transactions into the live tables under their original ids
+and deletes the archive rows. A concurrent restore of the same wallet waits for that row lock and then finds no archive
+row; the engine reads the record again and takes the wallet from the table it is in now (archived again, it has a new
+`WalletArchive` row). `reassign_subject` locks the `WalletArchive` rows of `old` in the same ascending pass
+(`lock_archived_wallet`), so a restore waits for the merge and inserts the wallet under `new`.
+
 `lock_memberships` locks the `AllowancesLock` row `"membership"` with `SELECT ... FOR UPDATE`, held until the
 transaction ends, so two concurrent `add_member` calls cannot each pass the cycle check and together form a cycle.
 Migration `0004_allowanceslock` creates the row. A missing row (an emptied table, a restored dump) is created in the
@@ -182,6 +191,10 @@ REPEATABLE READ or SERIALIZABLE the row the first created is not visible to the 
 `django.db.OperationalError`, and retrying the operation succeeds. On MySQL the same race can end in a deadlock error,
 also resolved by a retry. On SQLite, which has no `FOR UPDATE`, the `IMMEDIATE` write lock serialises
 them and no row is used.
+
+`lock_subject` locks one `AllowancesLock` row per subject (`"subject:<type>:<id>"`) the same way, created on its first
+use, so two concurrent `acquire_wallet` calls for one subject cannot both find no wallet and open one each. The rows
+are not deleted; see [`AllowancesLock`](/api/django#allowanceslock).
 
 ## SQLite
 

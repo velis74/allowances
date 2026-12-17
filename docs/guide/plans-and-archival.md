@@ -94,7 +94,7 @@ The calculation needs the old plan's amount, so a wallet opened under `adjust` o
   plan, as the upgrade is paid for again.
 - On a [windowed](/guide/sliding-windows) wallet both set the per-window allotment to the new amount. The window's
   entries stay, so a plan switch does not start a new window.
-- A kept wallet is never archived when drained; the next switch adjusts it.
+- A kept wallet is never archived as drained; the next switch adjusts it.
 
 The current wallet is replaced rather than kept when it has no allotment (it was opened under `replace`), or when one
 of the two is windowed and the other is not. A current plan wallet that no spec matches is closed.
@@ -104,24 +104,8 @@ then, so usage and `adjust_wallet` calls in between are included.
 
 ## Archival
 
-Two operations move wallets out of live storage. Neither deletes anything: the wallet and its whole transaction
-history are copied into archive tables first.
-
-### Drained wallets
-
-A wallet is archived when a draw leaves its balance at zero or below and it has no `overdraft_limit`.
-
-Not archived: wallets with a positive balance, wallets with an `overdraft_limit` (including `0`),
-[sliding-window](/guide/sliding-windows) wallets (the window restores their balance), and wallets with an `allotment`
-(the next plan switch or `adjust_wallet` funds them again).
-
-::: tip Testing against a wallet you want to keep
-Give it `overdraft_limit=Decimal("0")`. It stays in live storage when emptied and cannot go negative.
-:::
-
-### Expiry
-
-An expired wallet is not drawn from and is not archived by the drain rule. `archive_expired_wallets` archives it:
+`archive_expired_wallets` moves expired and drained wallets out of live storage. Nothing is deleted: the wallet and its
+whole transaction history are copied into archive tables first.
 
 ```python
 from allowances_django.shortcuts import archive_expired_wallets
@@ -133,7 +117,36 @@ Run it periodically: a Celery beat task, a cron job, a management command. Runni
 or a management command is synchronous and imports it from
 [`allowances_django.sync.shortcuts`](/guide/synchronous#django).
 
-Closed wallets left by `plan_switch` stay in live storage until it runs.
+### Expiry
+
+A wallet whose `valid_until` is at or before the sweep's `at` is archived. An expired wallet is not drawn from. Closed
+wallets left by `plan_switch` stay in live storage until the sweep runs.
+
+### Drained wallets
+
+A drained wallet stays live while it can still receive a refund. The sweep archives it once its last ledger entry is a
+refund window old (`refund_window`, default `DEFAULT_REFUND_WINDOW`, 30 days; the Django shortcut reads
+`settings.ALLOWANCES_REFUND_WINDOW`, a `timedelta`):
+
+```python
+from datetime import timedelta
+
+ALLOWANCES_REFUND_WINDOW = timedelta(days=90)   # settings.py
+```
+
+A drained wallet has a balance of zero or below, at least one ledger entry, and none of: an `overdraft_limit`
+(including `0`), a [sliding window](/guide/sliding-windows) (the window restores its balance), an `allotment` (the next
+plan switch or `adjust_wallet` funds it again), a scheduled plan switch, the source `"plan"`. A wallet opened empty and
+never used is not drained. A plan wallet is not archived as drained: the next plan switch closes it, as it does an
+undrained one, and the sweep archives it once expired, so a refund after the switch stays expired whether or not the
+wallet ran dry. Until it is archived, a drained wallet is listed by `effective_allowances` with balance `0`, and
+`credit` and `transfer` accept it.
+
+An expired wallet does not wait for the refund window: a refund into it is [kept in the
+archive](/guide/reversals#reversing-entries-of-archived-wallets) and cannot be spent.
+
+A custom store without the optional `find_drained_wallets` keeps drained wallets live; the sweep archives only expired
+ones.
 
 ### What the archive holds
 
@@ -143,4 +156,6 @@ copies, and each entry's actor and metadata.
 
 `original_wallet_id` is a plain id, not a foreign key: the live row no longer exists.
 
-Archives are registered read-only in the Django admin, and the library never moves a wallet back.
+Archives are registered read-only in the Django admin. `unfulfill` moves a wallet back to live storage when it reverses
+one of its entries; see [Reversing entries of archived
+wallets](/guide/reversals#reversing-entries-of-archived-wallets).

@@ -20,7 +20,7 @@ from typing import AsyncIterator, Sequence
 
 import adorm
 
-from adorm import Q, Sum
+from adorm import F, OuterRef, Q, Subquery, Sum, Value
 from adorm.settings import profiles
 
 from allowances.types import (
@@ -43,9 +43,8 @@ from allowances_adorm.models.allowances import (
     Wallet,
     WalletArchive,
 )
-
-#: Name of the ``AllowancesLock`` row that serialises membership changes.
-MEMBERSHIP_LOCK_NAME = "membership"
+from allowances_django.ledger_rows import RECORD_COLUMNS, record_transactions
+from allowances_django.locks import MEMBERSHIP_LOCK_NAME, subject_lock_name
 
 _NO_KEY_LOCK = "clause.select_for_update.no_key"
 
@@ -105,7 +104,10 @@ def to_wallet(row: Wallet) -> CoreWallet:
 
 
 def to_transaction(row: Transaction, record_guid: uuid.UUID | None) -> CoreTransaction:
-    """Row to value object; ``record_guid`` is the guid of the row's fulfilment record."""
+    """
+    Row to value object; ``record_guid`` is the guid of the row's fulfilment record. ``reversed_by_id`` comes from
+    the :meth:`AdormStore._transactions` annotation; ``None`` without it.
+    """
     return CoreTransaction(
         id=row.id,
         wallet_id=row.wallet_id,
@@ -118,6 +120,26 @@ def to_transaction(row: Transaction, record_guid: uuid.UUID | None) -> CoreTrans
         obj=ObjectRef(row.object_type, row.object_id) if row.object_type else None,
         actor=SubjectRef(row.actor_type, row.actor_id) if row.actor_type else None,
         metadata=row.metadata,
+        reversed_by_id=getattr(row, "reversed_by_id", None),
+    )
+
+
+def archived_to_wallet(row: WalletArchive) -> CoreWallet:
+    """Archive row to value object, with the id the wallet had in live storage."""
+    return CoreWallet(
+        id=row.original_wallet_id,
+        subject=SubjectRef(row.subject_type, row.subject_id),
+        wallet_type=WalletType(row.wallet_type),
+        currency=row.currency,
+        balance=row.final_balance,
+        created_at=row.original_created_at,
+        valid_from=row.valid_from,
+        valid_until=row.valid_until,
+        overdraft_limit=row.overdraft_limit,
+        first_overdraft_at=row.first_overdraft_at,
+        reset_config=row.reset_config,
+        source=row.source,
+        allotment=row.allotment,
     )
 
 
@@ -180,6 +202,11 @@ class AdormStore:
             return {}
         rows = self._m(FulfillmentRecord).filter(id__in=list(ids)).values_list("id", "guid")
         return {pk: guid async for pk, guid in rows}
+
+    def _transactions(self):
+        """Transaction rows with ``reversed_by_id``, the id of the row's storno, read in the same query."""
+        stornos = Transaction.objects.filter(storno_of_id=OuterRef("id")).values("id")[:1]
+        return self._m(Transaction).annotate(reversed_by_id=Subquery(stornos))
 
     async def _wallets(self, qs) -> list[CoreWallet]:
         return [to_wallet(row) async for row in qs]
@@ -366,6 +393,94 @@ class AdormStore:
             await self._m(Transaction).filter(id__in=storno_ids).delete()
         await self._m(Wallet).filter(id=row.id).delete()
 
+    async def restore_wallet(self, *, wallet_id: object) -> CoreWallet | None:
+        ids = _wallet_pks([wallet_id])
+        if not ids:
+            return None
+        archive = await (
+            self._m(WalletArchive).filter(original_wallet_id=ids[0]).order_by("id").select_for_update().first()
+        )
+        if archive is None:
+            return None
+        now = _now()
+        row = await self._m(Wallet).create(
+            id=archive.original_wallet_id,
+            subject_type=archive.subject_type,
+            subject_id=archive.subject_id,
+            wallet_type=archive.wallet_type,
+            currency=archive.currency,
+            balance=archive.final_balance,
+            valid_from=archive.valid_from,
+            valid_until=archive.valid_until,
+            overdraft_limit=archive.overdraft_limit,
+            first_overdraft_at=archive.first_overdraft_at,
+            reset_config=archive.reset_config,
+            source=archive.source,
+            allotment=archive.allotment,
+            scheduled=None,
+            created_at=archive.original_created_at,
+            updated_at=now,
+        )
+
+        copies = [
+            copy
+            async for copy in self._m(TransactionArchive)
+            .filter(original_wallet_id=archive.original_wallet_id)
+            .order_by("original_created_at", "original_transaction_id")
+        ]
+        if copies:
+            await self._m(Transaction).bulk_create(
+                [
+                    Transaction(
+                        id=copy.original_transaction_id,
+                        wallet_id=row.id,
+                        record_id=copy.record_id,
+                        kind=copy.kind,
+                        amount=copy.amount,
+                        feature=copy.feature,
+                        object_type=copy.object_type,
+                        object_id=copy.object_id,
+                        actor_type=copy.actor_type,
+                        actor_id=copy.actor_id,
+                        metadata=copy.metadata,
+                        created_at=copy.original_created_at,
+                    )
+                    for copy in copies
+                ]
+            )
+            # Storno links, set once every original row exists.
+            original_of = {copy.id: copy.original_transaction_id for copy in copies}
+            for copy in copies:
+                if copy.storno_of_id in original_of:
+                    await (
+                        self._m(Transaction)
+                        .filter(id=copy.original_transaction_id)
+                        .update(storno_of_id=original_of[copy.storno_of_id])
+                    )
+            copy_rows = self._m(TransactionArchive).filter(id__in=list(original_of))
+            await copy_rows.update(storno_of_id=None)
+            await copy_rows.delete()
+        await self._m(WalletArchive).filter(id=archive.id).delete()
+        return to_wallet(row)
+
+    async def find_drained_wallets(self, *, idle_since: datetime) -> list[CoreWallet]:
+        newest = Transaction.objects.filter(wallet_id=OuterRef("id")).order_by("-created_at").values("created_at")[:1]
+        qs = (
+            self._m(Wallet)
+            .filter(
+                Q(reset_config__isnull=True) | Q(reset_config={}),
+                Q(scheduled__isnull=True) | Q(scheduled={}),
+                balance__lte=0,
+                overdraft_limit__isnull=True,
+                allotment__isnull=True,
+            )
+            .exclude(source=PLAN_SOURCE)
+            .annotate(last_entry_at=Subquery(newest))
+            .filter(last_entry_at__lte=idle_since)
+            .order_by("created_at", "id")
+        )
+        return await self._wallets(qs)
+
     # -- ledger --------------------------------------------------------------------------------
 
     async def sum_transactions(self, *, wallet_id: object, since: datetime, until: datetime) -> Decimal:
@@ -381,10 +496,26 @@ class AdormStore:
     ) -> list[CoreTransaction]:
         rows = [
             row
-            async for row in self._m(Transaction)
+            async for row in self._transactions()
             .filter(wallet_id=wallet_id, created_at__gte=since, created_at__lte=until)
             .order_by("created_at", "id")
         ]
+        guids = await self._record_guids(row.record_id for row in rows)
+        return [to_transaction(row, guids.get(row.record_id)) for row in rows]
+
+    async def transactions_for_subject(
+        self,
+        *,
+        subject: SubjectRef,
+        kinds: Sequence[TransactionKind] | None,
+        since: datetime,
+        until: datetime,
+    ) -> list[CoreTransaction]:
+        held = Wallet.objects.filter(subject_type=subject.type, subject_id=subject.id).values("id")
+        qs = self._transactions().filter(wallet_id__in=held, created_at__gte=since, created_at__lte=until)
+        if kinds is not None:
+            qs = qs.filter(kind__in=[str(kind) for kind in kinds])
+        rows = [row async for row in qs.order_by("created_at", "id")]
         guids = await self._record_guids(row.record_id for row in rows)
         return [to_transaction(row, guids.get(row.record_id)) for row in rows]
 
@@ -421,15 +552,36 @@ class AdormStore:
         if record_id is None:
             return []
         # Filter on record_id, not record__guid: no join, so FOR UPDATE locks only transaction rows.
-        qs = self._m(Transaction).filter(record_id=record_id).order_by("created_at", "id")
+        qs = self._transactions().filter(record_id=record_id).order_by("created_at", "id")
         if lock:
             qs = qs.select_for_update()
         return [to_transaction(row, record_guid) async for row in qs]
 
+    async def all_transactions_for_record(
+        self, *, record_guid: uuid.UUID
+    ) -> tuple[list[CoreTransaction], list[CoreTransaction]]:
+        record_id = await self._record_id(record_guid)
+        if record_id is None:
+            return [], []
+        live = (
+            self._m(Transaction)
+            .filter(record_id=record_id)
+            .annotate(row=F("id"), archived=Value(False))
+            .values_list("id", "wallet_id", "created_at", *RECORD_COLUMNS)
+        )
+        archived = (
+            self._m(TransactionArchive)
+            .filter(record_id=record_id)
+            .annotate(row=F("id"), archived=Value(True))
+            .values_list("original_transaction_id", "original_wallet_id", "original_created_at", *RECORD_COLUMNS)
+        )
+        # One statement: a transaction moved between the storages meanwhile is read in exactly one part.
+        return record_transactions([row async for row in live.union(archived, all=True)], record_guid)
+
     async def transactions_for_object(self, *, obj: ObjectRef) -> list[CoreTransaction]:
         rows = [
             row
-            async for row in self._m(Transaction)
+            async for row in self._transactions()
             .filter(object_type=obj.type, object_id=obj.id)
             .order_by("created_at", "id")
         ]
@@ -542,8 +694,34 @@ class AdormStore:
             ids |= {pk async for pk in acted}
         return sorted(ids)
 
+    async def archived_wallet_ids(self, *, subject: SubjectRef, actors: bool) -> list[object]:
+        held = (
+            self._m(WalletArchive)
+            .filter(subject_type=subject.type, subject_id=subject.id)
+            .values_list("original_wallet_id", flat=True)
+        )
+        ids = {pk async for pk in held}
+        if actors:
+            acted = (
+                self._m(TransactionArchive)
+                .filter(actor_type=subject.type, actor_id=subject.id)
+                .values_list("original_wallet_id", flat=True)
+                .distinct()
+            )
+            ids |= {pk async for pk in acted}
+        return sorted(ids)
+
+    async def lock_archived_wallet(self, *, wallet_id: object) -> CoreWallet | None:
+        ids = _wallet_pks([wallet_id])
+        if not ids:
+            return None
+        rows = self._m(WalletArchive).filter(original_wallet_id=ids[0]).order_by("id").select_for_update()
+        found = [row async for row in rows]
+        return archived_to_wallet(found[0]) if found else None
+
     async def reassign_subject(self, *, old: SubjectRef, new: SubjectRef, actors: bool) -> None:
-        for model in (Wallet, WalletArchive, LicenseModifier):
+        # Archive rows first: an update that waits for a concurrent restore_wallet then finds the restored live row.
+        for model in (WalletArchive, Wallet, LicenseModifier):
             await (
                 self._m(model)
                 .filter(subject_type=old.type, subject_id=old.id)
@@ -602,27 +780,35 @@ class AdormStore:
         )
         return [pk async for pk in rows]
 
-    async def _membership_lock_rows(self) -> list[str]:
-        rows = self._m(AllowancesLock).filter(name=MEMBERSHIP_LOCK_NAME).select_for_update()
-        return [name async for name in rows.values_list("name", flat=True)]
+    async def _locked_rows(self, name: str) -> list[str]:
+        rows = self._m(AllowancesLock).filter(name=name).select_for_update()
+        return [found async for found in rows.values_list("name", flat=True)]
 
-    async def lock_memberships(self) -> None:
+    async def _lock_row(self, name: str) -> None:
         """
-        Lock the ``AllowancesLock`` row ``"membership"`` with ``SELECT ... FOR UPDATE`` until the unit of work
-        ends. On SQLite the transaction holds the database's write lock from ``BEGIN IMMEDIATE`` on.
+        Lock the ``AllowancesLock`` row ``name`` with ``SELECT ... FOR UPDATE`` until the unit of work ends. On SQLite
+        the transaction holds the database's write lock from ``BEGIN IMMEDIATE`` on.
 
         A missing row is created in a savepoint of the unit of work. When a concurrent unit of work created it and
         the isolation level hides it (REPEATABLE READ, SERIALIZABLE), :class:`adorm.OperationalError` is raised; a
         retry succeeds.
         """
-        if await self._membership_lock_rows():
+        if await self._locked_rows(name):
             return
         try:
             async with self.session().atomic():
-                await self._m(AllowancesLock).create(name=MEMBERSHIP_LOCK_NAME)
+                await self._m(AllowancesLock).create(name=name)
         except adorm.IntegrityError:
             # Created by a concurrent unit of work: wait for its lock.
-            if not await self._membership_lock_rows():
+            if not await self._locked_rows(name):
                 raise adorm.OperationalError(
-                    f"AllowancesLock row {MEMBERSHIP_LOCK_NAME!r} exists but is not visible in this transaction; retry."
+                    f"AllowancesLock row {name!r} exists but is not visible in this transaction; retry."
                 ) from None
+
+    async def lock_memberships(self) -> None:
+        """Lock the ``AllowancesLock`` row ``"membership"`` with :meth:`_lock_row`."""
+        await self._lock_row(MEMBERSHIP_LOCK_NAME)
+
+    async def lock_subject(self, *, subject: SubjectRef) -> None:
+        """Lock the ``AllowancesLock`` row :func:`subject_lock_name` of ``subject`` with :meth:`_lock_row`."""
+        await self._lock_row(subject_lock_name(subject))

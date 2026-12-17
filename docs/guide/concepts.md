@@ -123,7 +123,8 @@ result = await fulfill("send_email", 1, {"user": user},
 [entry.metadata for entry in result.transactions]   # [{"reason": "password reset", "ticket": 123}]
 ```
 
-Transactions are not edited; on archival they are moved with their wallet to the archive. A reversal is a new `storno`
+Transactions are not edited; on archival they are moved with their wallet to the archive, and back with it when
+`unfulfill` restores the wallet. A reversal is a new `storno`
 entry referencing the original. A transaction can be stornoed at most once; the Django store enforces this with a
 unique constraint, `MemoryStore` with a check.
 

@@ -115,6 +115,14 @@ class MemoryStore:
     def _sort_key(self, kind: str, obj):
         return (obj.created_at, self._created_seq.get((kind, obj.id), 0), obj.id)
 
+    def _read(self, found: list[Transaction]) -> list[Transaction]:
+        """``found`` as returned to a caller: ordered, detached, with ``reversed_by_id`` filled in."""
+        reversed_by = {t.storno_of_id: t.id for t in self._transactions.values() if t.storno_of_id is not None}
+        return [
+            _detached(replace(t, reversed_by_id=reversed_by.get(t.id)))
+            for t in sorted(found, key=lambda t: self._sort_key("transaction", t))
+        ]
+
     # -- wallets -------------------------------------------------------------------------------
 
     async def find_wallets(
@@ -201,6 +209,36 @@ class MemoryStore:
                 self.archived_transactions.append(txn)
                 del self._transactions[txn_id]
 
+    async def restore_wallet(self, *, wallet_id: object) -> Wallet | None:
+        wallet = next((w for w in self.archived_wallets if w.id == wallet_id), None)
+        if wallet is None:
+            return None
+        wallet = replace(wallet, scheduled=None)
+        self.archived_wallets = [w for w in self.archived_wallets if w.id != wallet_id]
+        self._wallets[wallet.id] = wallet
+        for txn in [t for t in self.archived_transactions if t.wallet_id == wallet_id]:
+            self._transactions[txn.id] = txn
+        self.archived_transactions = [t for t in self.archived_transactions if t.wallet_id != wallet_id]
+        return wallet
+
+    async def find_drained_wallets(self, *, idle_since: datetime) -> list[Wallet]:
+        newest: dict = {}
+        for txn in self._transactions.values():
+            newest[txn.wallet_id] = max(newest.get(txn.wallet_id, txn.created_at), txn.created_at)
+        found = [
+            w
+            for w in self._wallets.values()
+            if w.balance <= 0
+            and not w.reset_config
+            and w.overdraft_limit is None
+            and w.allotment is None
+            and not w.scheduled
+            and w.source != PLAN_SOURCE
+            and w.id in newest
+            and newest[w.id] <= idle_since
+        ]
+        return sorted(found, key=lambda w: self._sort_key("wallet", w))
+
     # -- ledger --------------------------------------------------------------------------------
 
     async def sum_transactions(self, *, wallet_id: object, since: datetime, until: datetime) -> Decimal:
@@ -217,7 +255,7 @@ class MemoryStore:
         self, *, wallet_id: object, since: datetime, until: datetime
     ) -> list[Transaction]:
         found = [t for t in self._transactions.values() if t.wallet_id == wallet_id and since <= t.created_at <= until]
-        return [_detached(t) for t in sorted(found, key=lambda t: self._sort_key("transaction", t))]
+        return self._read(found)
 
     async def create_transaction(
         self,
@@ -253,11 +291,38 @@ class MemoryStore:
 
     async def transactions_for_record(self, *, record_guid: uuid.UUID, lock: bool = False) -> list[Transaction]:
         found = [t for t in self._transactions.values() if t.record_guid == record_guid]
-        return [_detached(t) for t in sorted(found, key=lambda t: self._sort_key("transaction", t))]
+        return self._read(found)
+
+    async def transactions_for_subject(
+        self,
+        *,
+        subject: SubjectRef,
+        kinds: Sequence[TransactionKind] | None,
+        since: datetime,
+        until: datetime,
+    ) -> list[Transaction]:
+        held = {w.id for w in self._wallets.values() if w.subject == subject}
+        found = [
+            t
+            for t in self._transactions.values()
+            if t.wallet_id in held and since <= t.created_at <= until and (kinds is None or t.kind in kinds)
+        ]
+        return self._read(found)
+
+    async def all_transactions_for_record(
+        self, *, record_guid: uuid.UUID
+    ) -> tuple[list[Transaction], list[Transaction]]:
+        live = [t for t in self._transactions.values() if t.record_guid == record_guid and t.wallet_id in self._wallets]
+        archived = [t for t in self.archived_transactions if t.record_guid == record_guid]
+        reversed_by = {t.storno_of_id: t.id for t in self.archived_transactions if t.storno_of_id is not None}
+        return self._read(live), [
+            _detached(replace(t, reversed_by_id=reversed_by.get(t.id)))
+            for t in sorted(archived, key=lambda t: self._sort_key("transaction", t))
+        ]
 
     async def transactions_for_object(self, *, obj: ObjectRef) -> list[Transaction]:
         found = [t for t in self._transactions.values() if t.obj == obj]
-        return [_detached(t) for t in sorted(found, key=lambda t: self._sort_key("transaction", t))]
+        return self._read(found)
 
     async def attach_object(self, *, transaction_ids: Sequence[object], obj: ObjectRef) -> None:
         for txn_id in transaction_ids:
@@ -311,6 +376,9 @@ class MemoryStore:
     async def lock_memberships(self) -> None:
         """A no-op: ``unit_of_work`` already holds the store-wide lock."""
 
+    async def lock_subject(self, *, subject: SubjectRef) -> None:
+        """A no-op: ``unit_of_work`` already holds the store-wide lock."""
+
     # -- merging subjects ------------------------------------------------------------------------
 
     async def subject_wallet_ids(self, *, subject: SubjectRef, actors: bool) -> list[object]:
@@ -318,6 +386,16 @@ class MemoryStore:
         if actors:
             ids |= {txn.wallet_id for txn in self._transactions.values() if txn.actor == subject}
         return sorted(ids)
+
+    async def archived_wallet_ids(self, *, subject: SubjectRef, actors: bool) -> list[object]:
+        ids = {wallet.id for wallet in self.archived_wallets if wallet.subject == subject}
+        if actors:
+            ids |= {txn.wallet_id for txn in self.archived_transactions if txn.actor == subject}
+        return sorted(ids)
+
+    async def lock_archived_wallet(self, *, wallet_id: object) -> Wallet | None:
+        """The archived wallet; the store-wide lock of ``unit_of_work`` already serialises its use."""
+        return next((w for w in self.archived_wallets if w.id == wallet_id), None)
 
     async def reassign_subject(self, *, old: SubjectRef, new: SubjectRef, actors: bool) -> None:
         def held(item):

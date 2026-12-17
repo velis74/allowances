@@ -24,6 +24,8 @@ STORE_SETTING = "ALLOWANCES_STORE"
 DEFAULT_STORE = "allowances_django.store.DjangoStore"
 SYNC_STORE_SETTING = "ALLOWANCES_SYNC_STORE"
 DEFAULT_SYNC_STORE = "allowances_django.sync.store.DjangoStore"
+#: ``timedelta`` a drained wallet stays live after its last ledger entry (``archive_expired_wallets`` shortcut).
+REFUND_WINDOW_SETTING = "ALLOWANCES_REFUND_WINDOW"
 
 
 def configured_store(setting: str, default: str) -> Store:

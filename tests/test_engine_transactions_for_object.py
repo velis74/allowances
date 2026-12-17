@@ -77,7 +77,7 @@ async def test_unfulfill_after_attach_adds_the_stornos_and_nets_to_zero(store, a
         (wallet.id, TransactionKind.STORNO, Decimal("3")),
     ]
     original, storno = entries
-    assert storno.storno_of_id == original.id
+    assert (storno.storno_of_id, original.reversed_by_id) == (original.id, storno.id)
     assert (storno.actor, storno.metadata) == (bob, {"step": 1})
     assert _net(entries) == Decimal("0")
 
@@ -243,9 +243,11 @@ async def test_entries_on_an_archived_wallet_are_not_returned(store, alice, bob,
 
 
 async def test_a_wallet_drained_and_archived_takes_its_entries_with_it(store, alice, provider):
-    await open_wallet(store, alice, balance="3")
-    result = await fulfill(store, "send_email", 3, {"device": alice}, provider)
+    now = utcnow()
+    await open_wallet(store, alice, balance="3", source="pack")
+    result = await fulfill(store, "send_email", 3, {"device": alice}, provider, at=now)
     await attach(store, result.guid, EMAIL)
+    assert await archive_expired_wallets(store, at=now, refund_window=timedelta(0)) == 1
 
     assert await transactions_for_object(store, EMAIL) == []
 

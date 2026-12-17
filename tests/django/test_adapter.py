@@ -7,6 +7,7 @@ shortcuts and the stores run once per flavour (``dj``): synchronous and asynchro
 
 import uuid
 
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
@@ -157,6 +158,18 @@ def test_shortcuts_open_credit_adjust_and_report_with_model_instances(dj, alice)
     grant = Transaction.objects.filter(kind=TransactionKind.GRANT).order_by("id").first()
     assert (grant.object_type, grant.object_id) == ("auth.user", str(payment.pk))
     assert dj.consumed(wallet.id, row.created_at, timezone.now()) == Decimal("3")
+
+
+@override_settings(ALLOWANCES=CONFIG)
+def test_the_archival_shortcut_keeps_a_drained_wallet_for_the_refund_window_of_the_settings(dj, alice):
+    dj.open_wallet(alice, WalletSpec(WalletType.CONSUMABLE, "credits", Decimal("3")), source="pack")
+    dj.fulfill("send_email", 3, {"device": alice})
+    later = timezone.now() + timedelta(days=10)
+
+    assert dj.archive_expired_wallets(later) == 0
+    with override_settings(ALLOWANCES_REFUND_WINDOW=timedelta(days=10)):
+        assert dj.archive_expired_wallets(later) == 1
+    assert not Wallet.objects.exists()
 
 
 @override_settings(ALLOWANCES=CONFIG)

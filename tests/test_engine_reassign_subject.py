@@ -1,5 +1,6 @@
 """``reassign_subject``: merging a duplicated subject into another moves its wallets, memberships, modifiers and actors."""
 
+from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
 
@@ -9,8 +10,8 @@ import allowances
 import allowances.sync
 
 from allowances.backends import MemoryStore
-from allowances.errors import MembershipCycleError, UnsupportedOperationError
-from allowances.types import ObjectRef, SubjectRef, TransactionKind, WalletType
+from allowances.errors import InsufficientBalanceError, MembershipCycleError, UnsupportedOperationError
+from allowances.types import ObjectRef, PLAN_SOURCE, SubjectRef, TransactionKind, WalletSpec, WalletType
 from allowances.windows import utcnow
 from tests.api import (
     add_member,
@@ -23,6 +24,7 @@ from tests.api import (
     fulfill,
     groups_of,
     peek,
+    plan_switch,
     raw,
     reassign_subject,
     transactions_for_object,
@@ -33,6 +35,8 @@ from tests.conftest import CREDITS, open_wallet, provider_with
 from tests.helpers import (
     add_modifier,
     archived_transaction_actors,
+    archived_transaction_amounts,
+    archived_wallet_balance,
     archived_wallet_subject,
     transaction_count,
     transactions_for_wallet,
@@ -47,13 +51,14 @@ DEVICE = SubjectRef("device", 1)
 EMAIL = ObjectRef("mail.message", 1001)
 
 
-def _provider():
+def _provider(overdraft=False):
     return provider_with(
         features={
             "send_email": {
                 "consumable": {"currencies": ["credits"]},
                 "subjects": {"user", "team"},
                 "fulfillment_order": [("consumable", "user"), ("consumable", "team")],
+                "overdraft": overdraft,
             }
         },
         currencies=CREDITS,
@@ -258,6 +263,125 @@ async def test_a_subject_without_records_merges_without_error(store):
     await reassign_subject(store, OLD, NEW)
 
     assert [w.id for w in await wallets_for_subject(raw(store), NEW)] == [other.id]
+
+
+def _credits(**kwargs):
+    return {"source": "credits", "overdraft_limit": Decimal("0"), **kwargs}
+
+
+async def test_consolidation_settles_each_wallet_into_the_oldest_matching_wallet_of_the_new_subject(store):
+    kept = await open_wallet(store, NEW, balance="2", **_credits())
+    later = await open_wallet(store, NEW, balance="1", **_credits())
+    spending = await open_wallet(store, OLD, balance="10", **_credits())
+    indebted = await open_wallet(store, OLD, balance="-15", **_credits())
+    empty = await open_wallet(store, OLD, balance="0", **_credits())
+
+    await reassign_subject(store, OLD, NEW, actors=False, consolidate=True)
+
+    held = {w.id: w for w in await wallets_for_subject(raw(store), NEW)}
+    assert {wallet_id: w.balance for wallet_id, w in held.items()} == {kept.id: Decimal("-3"), later.id: Decimal("1")}
+    assert held[kept.id].first_overdraft_at is not None
+    assert await wallets_for_subject(raw(store), OLD) == []
+    assert [(t.kind, t.amount, t.actor) for t in await transactions_for_wallet(raw(store), kept.id)] == [
+        (TransactionKind.TRANSFER, Decimal("10"), NEW),
+        (TransactionKind.TRANSFER, Decimal("-15"), NEW),
+    ]
+    for wallet, amounts in ((spending, [Decimal("-10")]), (indebted, [Decimal("15")]), (empty, [])):
+        assert await archived_wallet_subject(raw(store), wallet.id) == NEW
+        assert await archived_wallet_balance(raw(store), wallet.id) == Decimal("0")
+        assert await archived_transaction_amounts(raw(store), wallet.id) == amounts
+    assert await transactions_for_wallet(raw(store), later.id) == []
+
+
+async def test_consolidation_moves_wallets_without_a_wallet_of_the_same_kind_unchanged(store):
+    now = utcnow()
+    target = await open_wallet(store, NEW, balance="5", **_credits())
+    unmatched = [
+        await open_wallet(store, OLD, balance="1", **_credits(currency="eur")),
+        await open_wallet(store, OLD, balance="2", **_credits(currency="eur")),
+        await open_wallet(store, OLD, balance="3", **_credits(source="budget")),
+        await open_wallet(store, OLD, balance="4", **_credits(wallet_type=WalletType.GRANT)),
+        await open_wallet(store, OLD, balance="5", **_credits(overdraft_limit=Decimal("3"))),
+        await open_wallet(store, OLD, balance="6", **_credits(valid_until=now + timedelta(days=1))),
+        await open_wallet(store, OLD, balance="7", **_credits(reset_config={"time": "00:00:00"})),
+        await open_wallet(store, OLD, balance="8", **_credits(allotment=Decimal("8"))),
+    ]
+    closed = await open_wallet(store, OLD, balance="9", **_credits())
+    await close_wallet(store, closed.id)
+    entries = await transaction_count(raw(store))
+
+    await reassign_subject(store, OLD, NEW, consolidate=True)
+
+    held = {w.id: w.balance for w in await wallets_for_subject(raw(store), NEW)}
+    assert held == {target.id: Decimal("5"), closed.id: Decimal("9"), **{w.id: w.balance for w in unmatched}}
+    assert await transaction_count(raw(store)) == entries
+
+
+async def test_consolidation_moves_plan_wallets_unchanged_and_the_next_plan_switch_closes_them(store):
+    kept = await open_wallet(store, NEW, balance="2", source=PLAN_SOURCE)
+    moved = await open_wallet(store, OLD, balance="10", source=PLAN_SOURCE)
+    result = await fulfill(store, "send_email", 3, {"user": OLD}, _provider())
+    entries = await transaction_count(raw(store))
+
+    await reassign_subject(store, OLD, NEW, consolidate=True)
+
+    assert {w.id: w.balance for w in await wallets_for_subject(raw(store), NEW)} == {
+        kept.id: Decimal("2"),
+        moved.id: Decimal("7"),
+    }
+    assert await transaction_count(raw(store)) == entries
+
+    (opened,) = await plan_switch(store, {"user": NEW}, [WalletSpec(WalletType.CONSUMABLE, "credits", Decimal("5"))])
+    await unfulfill(store, result.guid)
+
+    now = utcnow()
+    held = {w.id: w for w in await wallets_for_subject(raw(store), NEW)}
+    assert held[moved.id].balance == Decimal("10")
+    assert [w.id for w in held.values() if w.is_valid_at(now)] == [opened.id]
+
+
+async def test_a_fulfilment_drawn_from_a_consolidated_wallet_is_refunded_into_that_wallet_restored(store):
+    target = await open_wallet(store, NEW, balance="2", **_credits())
+    source = await open_wallet(store, OLD, balance="10", **_credits())
+    result = await fulfill(store, "send_email", 3, {"user": OLD}, _provider())
+
+    await reassign_subject(store, OLD, NEW, consolidate=True)
+    await unfulfill(store, result.guid)
+
+    assert {w.id: w.balance for w in await wallets_for_subject(raw(store), NEW)} == {
+        target.id: Decimal("9"),
+        source.id: Decimal("3"),
+    }
+
+
+async def test_a_consolidated_debt_beyond_the_overdraft_limit_is_kept_and_refuses_further_overdraft(store):
+    limit = _credits(overdraft_limit=Decimal("100"))
+    target = await open_wallet(store, NEW, balance="-80", **limit)
+    await open_wallet(store, OLD, balance="-50", **limit)
+    provider = _provider(overdraft=True)
+
+    await reassign_subject(store, OLD, NEW, consolidate=True)
+
+    assert {w.id: w.balance for w in await wallets_for_subject(raw(store), NEW)} == {target.id: Decimal("-130")}
+    with pytest.raises(InsufficientBalanceError):
+        await fulfill(store, "send_email", 1, {"user": NEW}, provider)
+    await credit(store, target.id, "31")
+    await fulfill(store, "send_email", 1, {"user": NEW}, provider)
+    with pytest.raises(InsufficientBalanceError):
+        await fulfill(store, "send_email", 1, {"user": NEW}, provider)
+
+
+async def test_a_consolidated_debt_keeps_the_earlier_first_overdraft_at(store):
+    now = utcnow()
+    target = await open_wallet(store, NEW, balance="-10", **_credits(overdraft_limit=Decimal("100")))
+    source = await open_wallet(store, OLD, balance="-50", **_credits(overdraft_limit=Decimal("100")))
+    await store.save_wallet(replace(target, first_overdraft_at=now - timedelta(days=1)))
+    await store.save_wallet(replace(source, first_overdraft_at=now - timedelta(days=30)))
+
+    await reassign_subject(store, OLD, NEW, consolidate=True)
+
+    (merged,) = await wallets_for_subject(raw(store), NEW)
+    assert (merged.balance, merged.first_overdraft_at) == (Decimal("-60"), now - timedelta(days=30))
 
 
 class _StoreWithoutReassign:

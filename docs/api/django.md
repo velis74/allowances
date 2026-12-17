@@ -18,8 +18,9 @@ the same functions as plain functions.
 ```python
 from allowances_django.shortcuts import (
     peek, fulfill, attach, unfulfill, plan_switch, cancel_scheduled_switch,
-    open_wallet, credit, transfer, adjust_wallet, close_wallet, consumed,
+    open_wallet, acquire_wallet, credit, transfer, adjust_wallet, close_wallet, consumed,
     archive_expired_wallets, find_unattached_fulfillment_records, transactions_for_object,
+    transactions_for_wallet, transactions_for_subject, is_reversed,
     add_member, remove_member, groups_of, effective_allowances, reassign_subject,
 )
 ```
@@ -33,6 +34,7 @@ async def unfulfill(guid, *, at=None, actor=None, store=None)
 async def plan_switch(subjects, open_wallets, effective_date=None, *, store=None)
 async def cancel_scheduled_switch(subjects, *, store=None)
 async def open_wallet(subject, spec, *, source, effective_date=None, store=None)
+async def acquire_wallet(subject, spec, *, source, store=None) -> Wallet
 async def credit(wallet, amount, *, guid=None, obj=None, actor=None, metadata=None, at=None,
                  store=None)
 async def transfer(from_wallet, to_wallet, amount, *, guid=None, obj=None, actor=None,
@@ -40,15 +42,19 @@ async def transfer(from_wallet, to_wallet, amount, *, guid=None, obj=None, actor
 async def adjust_wallet(wallet, allotment, *, at=None, store=None)
 async def close_wallet(wallet, *, at=None, store=None)
 async def consumed(wallet, since, until, *, store=None)
-async def archive_expired_wallets(at=None, *, store=None)
+async def archive_expired_wallets(at=None, *, refund_window=None, store=None)
 async def find_unattached_fulfillment_records(older_than=None, *, store=None)
 async def transactions_for_object(obj, *, store=None) -> list[Transaction]
+async def transactions_for_wallet(wallet, *, since=None, until=None, store=None) -> list[Transaction]
+async def transactions_for_subject(subject, *, kinds=None, since=None, until=None,
+                                   store=None) -> list[Transaction]
+async def is_reversed(guid, *, lock=False, store=None) -> bool
 async def add_member(member, group, *, store=None)
 async def remove_member(member, group, *, store=None) -> bool
 async def groups_of(obj, *, store=None) -> list
 async def effective_allowances(subject, *, at=None, wallet_types=None, currencies=None,
                                store=None) -> list[Allowance]
-async def reassign_subject(old, new, *, actors=True, store=None)
+async def reassign_subject(old, new, *, actors=True, consolidate=False, store=None)
 ```
 
 `subjects`, `subject`, `member`, `group`, `actor` and `obj` take model instances or refs, interchangeably. `wallet`,
@@ -62,6 +68,9 @@ object is left out.
 
 `transactions_for_object` is [`allowances.transactions_for_object`](/api/core#transactions-for-object) with the store
 supplied; `obj` is a model instance or an `ObjectRef`, converted as by `attach`.
+[`transactions_for_wallet`](/api/core#transactions-for-wallet),
+[`transactions_for_subject`](/api/core#transactions-for-subject) and [`is_reversed`](/api/core#is-reversed) are the
+engine functions with the store supplied.
 
 `reassign_subject` is [`allowances.reassign_subject`](/api/core#reassign-subject) with the store supplied; `old` and
 `new` are model instances or `SubjectRef`s. See [Merging duplicate subjects](/guide/merging-subjects).
@@ -133,7 +142,9 @@ async def live_wallet_ids(*, subject, wallet_type, currency, at) -> list
 `lock_wallets` is `select_for_update()` ordered by `id` where the database has it. `lock_memberships` locks the
 `AllowancesLock` row `MEMBERSHIP_LOCK_NAME` (`"membership"`) with `select_for_update()`. A missing row is created in
 the current transaction; when a concurrent transaction created it and the isolation level hides it (REPEATABLE READ,
-SERIALIZABLE), `lock_memberships` raises `django.db.OperationalError` and a retry succeeds. See
+SERIALIZABLE), `lock_memberships` raises `django.db.OperationalError` and a retry succeeds. `lock_subject` locks the
+row `subject_lock_name(subject)` (`allowances_django.locks`: `"subject:<type>:<id>"`, or `"subject:"` and a SHA-256
+when that is longer than the column) the same way; the adorm store locks the same rows. See
 [Concurrency](/backends/django#concurrency).
 
 Row-to-value converters, for reports written against the models (`allowances_django.store`, also
@@ -285,14 +296,22 @@ memberships with `add_member` and `remove_member`, which reject cycles.
 
 ### `WalletArchive` / `TransactionArchive`
 
-Spent-out and expired wallets and their transactions. Archival deletes the live wallet, so there is no foreign key to
+Drained and expired wallets and their transactions. Archival deletes the live wallet, so there is no foreign key to
 it; `original_wallet_id` is a plain reference. `TransactionArchive.storno_of` points at archived copies, rebuilt during
-archival. `TransactionArchive` keeps `actor_type`, `actor_id` and `metadata`.
+archival. `TransactionArchive` keeps `actor_type`, `actor_id` and `metadata`. `unfulfill` moves a wallet back to the
+live tables, under `original_wallet_id` and `original_transaction_id`, to reverse one of its entries.
 
 ### `AllowancesLock`
 
 `name` (primary key). A row that the stores lock with `select_for_update()` to serialise one kind of change; the row
-`"membership"` serialises membership changes. The store creates a missing row. It holds no data.
+`"membership"` serialises membership changes, a row `"subject:..."` the calls of `acquire_wallet` and `reassign_subject`
+for one subject. The store creates a missing row, so the table has a row for every subject those functions locked. It
+holds no data.
+
+The library never deletes a `"subject:..."` row: the table grows by one short row per subject that `acquire_wallet` or
+`reassign_subject` has locked, the merged `old` subject included, and no other table references it. Deleting rows,
+for example of subjects that no longer exist, is safe at any time: a delete waits for a unit of work that holds the
+row, and the next lock of that subject creates it again.
 
 ## Settings
 
@@ -315,6 +334,14 @@ The default stores: `ALLOWANCES_STORE` of `allowances_django.shortcuts`, `allowa
 asynchronous checks of `AllowancesBackend`; `ALLOWANCES_SYNC_STORE` of `allowances_django.sync.shortcuts`,
 `allowances_django.sync.permissions` and the synchronous checks. Each is a dotted path to a callable or a callable,
 called with no arguments for every call without `store=`. The values above are the defaults.
+
+```python
+ALLOWANCES_REFUND_WINDOW = timedelta(days=30)
+```
+
+How long `archive_expired_wallets` keeps a drained wallet live after its last ledger entry, when the call passes no
+`refund_window`; absent, `allowances.DEFAULT_REFUND_WINDOW` (30 days). See [Drained
+wallets](/guide/plans-and-archival#drained-wallets).
 
 ```python
 ALLOWANCES_ADMIN_READ_ONLY = False

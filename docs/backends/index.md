@@ -42,8 +42,10 @@ rows until the block ends, and `lock_memberships` must serialise membership chan
 simultaneous calls can each read the same balance and each spend it, or two additions can together form a membership
 cycle. A backend that cannot lock states so in its documentation.
 
-**Lock order.** An engine operation locks all the wallets it uses in one `lock_wallets` call, before reading the
-balances it relies on, and locks no further wallet afterwards; a fulfilment record is locked before its wallets.
+**Lock order.** An engine operation locks the wallets it uses in ascending wallet id, before reading the balances it
+relies on: most in one `lock_wallets` call; `unfulfill` and `reassign_subject`, which also take archived wallets, one at
+a time, an archived wallet through its archive row. Subjects (`lock_subject`, ascending `str(subject)`) are
+locked before the membership lock, and both, as well as a fulfilment record, before the wallets.
 `lock_wallets` takes its locks in ascending wallet id, so two operations never wait for each other in a cycle. Wallet
 ids of one store must therefore be mutually comparable: integers, or strings, but not a mix.
 

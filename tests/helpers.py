@@ -140,3 +140,16 @@ async def archived_transaction_actors(store, wallet_id) -> list:
 
     rows = TransactionArchive.objects.filter(original_wallet_id=wallet_id).order_by("id")
     return [SubjectRef(row.actor_type, row.actor_id) if row.actor_type else None async for row in rows]
+
+
+class StoreWithout:
+    """A store that implements every method of the port but the optional ones named in ``missing``."""
+
+    def __init__(self, store, *missing):
+        self._store = store
+        self._missing = missing
+
+    def __getattr__(self, name):
+        if name in self._missing:
+            raise AttributeError(name)
+        return getattr(self._store, name)

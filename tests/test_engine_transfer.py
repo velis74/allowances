@@ -22,7 +22,12 @@ from tests.api import (
     unfulfill,
 )
 from tests.conftest import open_wallet as seed_wallet
-from tests.helpers import transaction_count, transactions_for_wallet
+from tests.helpers import (
+    archived_transaction_amounts,
+    archived_wallet_balance,
+    transaction_count,
+    transactions_for_wallet,
+)
 
 TRIP = ObjectRef("tours.trip", 5)
 
@@ -151,11 +156,29 @@ async def test_unfulfill_of_a_transfer_whose_target_spent_it_raises_and_writes_n
     assert (await store.get_wallet(target.id)).balance == Decimal("6")
 
 
-async def test_unfulfill_of_a_transfer_whose_target_is_archived_raises_and_writes_nothing(store, alice, bob):
+async def test_unfulfill_of_a_transfer_takes_the_unspent_amount_back_from_an_expired_archived_target(store, alice, bob):
     now = utcnow()
     source = await seed_wallet(store, alice, balance="100")
     target = await seed_wallet(store, bob, balance="0", valid_until=now + timedelta(days=1))
     result = await transfer(store, source.id, target.id, "10", at=now)
+    assert await archive_expired_wallets(store, at=now + timedelta(days=2)) == 1
+
+    await unfulfill(store, result.guid, at=now + timedelta(days=2))
+
+    assert (await store.get_wallet(source.id)).balance == Decimal("100")
+    assert await store.get_wallet(target.id) is None
+    assert await archived_wallet_balance(store, target.id) == Decimal("0")
+    assert sorted(await archived_transaction_amounts(store, target.id)) == [Decimal("-10"), Decimal("10")]
+
+
+async def test_unfulfill_of_a_transfer_whose_archived_target_spent_it_raises_and_writes_nothing(
+    store, alice, bob, provider
+):
+    now = utcnow()
+    source = await seed_wallet(store, alice, balance="100")
+    target = await seed_wallet(store, bob, balance="0", valid_until=now + timedelta(days=1))
+    result = await transfer(store, source.id, target.id, "10", at=now)
+    await fulfill(store, "send_email", 4, {"device": bob}, provider, at=now)
     assert await archive_expired_wallets(store, at=now + timedelta(days=2)) == 1
     before = await transaction_count(store)
 
@@ -163,24 +186,25 @@ async def test_unfulfill_of_a_transfer_whose_target_is_archived_raises_and_write
         await unfulfill(store, result.guid, at=now + timedelta(days=2))
 
     assert exc_info.value.result.requested == Decimal("10")
-    assert exc_info.value.result.granted == Decimal("0")
+    assert exc_info.value.result.granted == Decimal("6")
     assert await transaction_count(store) == before
     assert (await store.get_wallet(source.id)).balance == Decimal("90")
+    assert await archived_wallet_balance(store, target.id) == Decimal("6")
+    assert sorted(await archived_transaction_amounts(store, target.id)) == [Decimal("-4"), Decimal("10")]
 
 
-async def test_unfulfill_of_a_transfer_whose_source_is_archived_raises_and_writes_nothing(store, alice, bob, provider):
-    source = await seed_wallet(store, alice, balance="20")
+async def test_unfulfill_of_a_transfer_restores_its_drained_and_archived_source(store, alice, bob, provider):
+    now = utcnow()
+    source = await seed_wallet(store, alice, balance="20", source="pack")
     target = await seed_wallet(store, bob, balance="0")
-    result = await transfer(store, source.id, target.id, "10")
-    await fulfill(store, "send_email", 10, {"device": alice}, provider)
-    assert await store.get_wallet(source.id) is None
-    before = await transaction_count(store)
+    result = await transfer(store, source.id, target.id, "10", at=now)
+    await fulfill(store, "send_email", 10, {"device": alice}, provider, at=now)
+    assert await archive_expired_wallets(store, at=now, refund_window=timedelta(0)) == 1
 
-    with pytest.raises(WalletNotFoundError):
-        await unfulfill(store, result.guid)
+    await unfulfill(store, result.guid)
 
-    assert await transaction_count(store) == before
-    assert (await store.get_wallet(target.id)).balance == Decimal("10")
+    assert (await store.get_wallet(source.id)).balance == Decimal("10")
+    assert (await store.get_wallet(target.id)).balance == Decimal("0")
 
 
 async def test_unfulfill_gives_back_consumption_under_the_same_guid_before_taking_the_transfer_back(

@@ -29,9 +29,9 @@ def store(db_store):
     return db_store
 
 
-async def wallet(store, subject=ALICE, balance="10", wallet_type=WalletType.CONSUMABLE):
+async def wallet(store, subject=ALICE, balance="10", wallet_type=WalletType.CONSUMABLE, source="pack"):
     return await store.create_wallet(
-        subject=subject, wallet_type=wallet_type, currency="credits", balance=Decimal(balance)
+        subject=subject, wallet_type=wallet_type, currency="credits", balance=Decimal(balance), source=source
     )
 
 
@@ -168,6 +168,7 @@ async def test_a_fulfillment_record_survives_its_transactions_being_archived(sto
     await wallet(store, subject=ALICE, balance="3")
 
     result = await fulfill(store, "send_email", 3, {"device": ALICE}, provider)
+    assert await archive_expired_wallets(store, refund_window=timedelta(0)) == 1
 
     record = await FulfillmentRecord.objects.aget(guid=result.guid)
     assert (await TransactionArchive.objects.aget()).record_id == record.pk
@@ -177,6 +178,7 @@ async def test_the_archive_records_when_the_wallet_was_originally_created(store,
     created = await wallet(store, subject=ALICE, balance="3")
 
     await fulfill(store, "send_email", 3, {"device": ALICE}, provider)
+    assert await archive_expired_wallets(store, refund_window=timedelta(0)) == 1
 
     archive = await WalletArchive.objects.aget(original_wallet_id=created.id)
     assert archive.original_created_at == created.created_at

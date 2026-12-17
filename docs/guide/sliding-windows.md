@@ -55,7 +55,7 @@ an index on `(wallet, created_at)` for this query. The cost grows with the numbe
 
 ## Archival, overdraft and reversals
 
-**Windowed wallets are not archived when drained.** A balance at zero is a normal state for them, as the window
+**Windowed wallets are not archived as drained.** A balance at zero is a normal state for them, as the window
 restores it. They are archived only when they [expire](/guide/plans-and-archival#expiry).
 
 **`first_overdraft_at` is set.** A windowed wallet can go negative within a window if the feature allows overdraft,

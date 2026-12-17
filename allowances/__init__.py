@@ -22,6 +22,7 @@ from allowances.definitions import (
     FeatureSection,
 )
 from allowances.engine import (
+    acquire_wallet,
     add_member,
     adjust_wallet,
     archive_expired_wallets,
@@ -30,17 +31,21 @@ from allowances.engine import (
     close_wallet,
     consumed,
     credit,
+    DEFAULT_REFUND_WINDOW,
     effective_allowances,
     effective_balance,
     find_unattached_fulfillment_records,
     fulfill,
     groups_of,
+    is_reversed,
     open_wallet,
     peek,
     plan_switch,
     reassign_subject,
     remove_member,
     transactions_for_object,
+    transactions_for_subject,
+    transactions_for_wallet,
     transfer,
     unfulfill,
 )
@@ -73,9 +78,10 @@ from allowances.types import (
 )
 from allowances.windows import window_start
 
-__version__ = "0.5.2"
+__version__ = "0.5.3"
 
 __all__ = [
+    "DEFAULT_REFUND_WINDOW",
     "Allowance",
     "AllowancesError",
     "CurrencyDefinition",
@@ -105,6 +111,7 @@ __all__ = [
     "WalletNotFoundError",
     "WalletSpec",
     "WalletType",
+    "acquire_wallet",
     "add_member",
     "archive_expired_wallets",
     "adjust_wallet",
@@ -118,12 +125,15 @@ __all__ = [
     "find_unattached_fulfillment_records",
     "fulfill",
     "groups_of",
+    "is_reversed",
     "open_wallet",
     "peek",
     "plan_switch",
     "reassign_subject",
     "remove_member",
     "transactions_for_object",
+    "transactions_for_subject",
+    "transactions_for_wallet",
     "transfer",
     "unfulfill",
     "window_start",

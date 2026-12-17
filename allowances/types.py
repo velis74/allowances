@@ -198,6 +198,9 @@ class Transaction:
 
     ``metadata`` is the application's data recorded with the entry (JSON-serialisable), or ``None``.
     The library does not read it.
+
+    ``storno_of_id`` is the id of the entry a storno reverses; ``reversed_by_id`` is the id of the
+    storno that reverses this entry, ``None`` while it is not reversed.
     """
 
     id: object
@@ -211,6 +214,7 @@ class Transaction:
     obj: ObjectRef | None = None
     actor: SubjectRef | None = None
     metadata: dict | None = None
+    reversed_by_id: object = None
 
 
 @dataclass(frozen=True, slots=True)
