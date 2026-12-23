@@ -126,7 +126,7 @@ Eight, all prefixed `allowances_` (the app label is `allowances`, not `allowance
 | `allowances_membership` | Direct memberships of subjects in groups |
 | `allowances_walletarchive` | Drained and expired wallets |
 | `allowances_transactionarchive` | Their entries |
-| `allowances_allowanceslock` | Named rows locked to serialise membership changes |
+| `allowances_allowanceslock` | Named rows locked to serialise wallet acquisition and membership changes |
 
 ## Why there is no ContentType
 
@@ -197,8 +197,9 @@ the snapshot cannot be locked, and the operation raises `django.db.OperationalEr
 [`AllowancesLock`](/api/django#allowanceslock).
 
 `lock_memberships` locks the row `"membership"` the same way (migration `0004_allowanceslock` creates it). The engine
-does not call it on these stores, which have `lock_subject`; it stays for code that serialises against every membership
-change explicitly.
+does not call it on these stores, which have `lock_subject` and `lock_memberships_of`, so holding it excludes no
+membership change and no `acquire_wallet`. Code that writes memberships itself (`add_membership`, `remove_membership`)
+locks their members and groups with [`lock_subjects`](/api/core#lock-subjects) first.
 
 ## SQLite
 

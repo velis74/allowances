@@ -336,8 +336,10 @@ class Store(Protocol):
 
     async def lock_memberships(self) -> None:
         """
-        Serialise membership changes for the rest of the current unit of work, on every database
-        the backend supports. The engine takes it only on a store without the optional ``lock_subject``.
+        Take the store-wide membership lock for the rest of the current unit of work, on every database the backend
+        supports: a second unit of work that takes it waits. The engine takes it in place of the optional
+        ``lock_subject`` and ``lock_memberships_of`` on a store without them; on a store with both, no engine function
+        takes it, so it does not exclude membership changes or ``acquire_wallet``.
         """
         ...
 

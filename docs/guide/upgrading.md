@@ -1,17 +1,17 @@
 # Upgrading
 
-## Upgrading to 0.5
+## Upgrading to 0.6
 
-### Django: run the migration
+### `lock_memberships` no longer excludes membership changes
 
-```sh
-python manage.py migrate allowances
-```
+`add_member`, `remove_member` and `reassign_subject` do not take `Store.lock_memberships()` on a store with
+`lock_subject` and `lock_memberships_of`, which every bundled store has. Code that writes memberships itself
+(`store.add_membership`, `store.remove_membership`) under `lock_memberships()` no longer excludes the engine's
+membership changes and can let them form a cycle together with its writes. Lock the member and the group of each
+membership it writes with [`lock_subjects`](/api/core#lock-subjects) (or the store's `lock_memberships_of`) in the same
+unit of work, before the writes and before any wallet lock.
 
-`0005_transaction_metadata` adds the nullable JSON column `metadata` to `Transaction` and `TransactionArchive` (`NULL`
-on existing rows).
-
-### 0.5.4: membership changes lock the memberships of subjects, not the membership lock
+### Membership changes lock the memberships of subjects, not the membership lock
 
 `add_member`, `remove_member` and `reassign_subject` lock the memberships of the subjects they read or change with the
 store's `lock_memberships_of` instead of taking `Store.lock_memberships()`, so a long unit of work that changes
@@ -29,6 +29,17 @@ Custom backends: a store with `lock_subject` and the new optional `lock_membersh
 locking; one without them keeps the membership lock. The new optional `memberships_in(*, groups)` lets `add_member` lock
 only the member and the group when the member has no members of its own. See
 [Writing a backend](/backends/writing-a-backend).
+
+## Upgrading to 0.5
+
+### Django: run the migration
+
+```sh
+python manage.py migrate allowances
+```
+
+`0005_transaction_metadata` adds the nullable JSON column `metadata` to `Transaction` and `TransactionArchive` (`NULL`
+on existing rows).
 
 ### 0.5.3: drained wallets stay live for a refund window
 

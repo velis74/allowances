@@ -645,7 +645,10 @@ class DjangoQueries:
             raise OperationalError(f"AllowancesLock row {name!r} exists but is not visible in this transaction; retry.")
 
     def lock_memberships(self) -> None:
-        """Lock the ``AllowancesLock`` row ``"membership"`` (created by migration 0004) with :meth:`_lock_row`."""
+        """
+        Lock the ``AllowancesLock`` row ``"membership"`` (created by migration 0004) with :meth:`_lock_row`. The engine
+        does not call it on this store, which has ``lock_subject`` and ``lock_memberships_of``.
+        """
         self._lock_row(MEMBERSHIP_LOCK_NAME)
 
     def lock_subject(self, *, subject: SubjectRef) -> None:

@@ -1,6 +1,13 @@
 # Changelog
 
-## 0.5.4 — 2026-12-23
+## 0.6.0 — 2026-12-23
+
+### Breaking
+
+- `Store.lock_memberships()` no longer excludes membership changes on a store with `lock_subject` and
+  `lock_memberships_of` (every bundled store): the engine does not take it there. Code that writes memberships itself
+  (`add_membership`, `remove_membership`) under `lock_memberships()` locks the member and the group with
+  `lock_subjects` (or the store's `lock_memberships_of`) instead.
 
 ### Added
 

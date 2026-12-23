@@ -266,10 +266,10 @@ copy, so a later change to the caller's `dict` does not reach the ledger.
 
 **Memberships are direct pairs.** `add_membership` stores `(member, group)` at most once; `remove_membership` returns
 whether the pair existed; `memberships_of(members=...)` returns the direct pairs whose member is any of `members`,
-oldest first. The engine computes transitive groups and rejects cycles itself. `lock_memberships()` serialises
-membership changes for the rest of the current unit of work on every database the backend supports: a row or table
-lock, or nothing when `unit_of_work` already serialises every writer. The engine takes it only in a store without
-`lock_subject`.
+oldest first. The engine computes transitive groups and rejects cycles itself. `lock_memberships()` takes one store-wide
+lock for the rest of the current unit of work on every database the backend supports: a row or table lock, or nothing
+when `unit_of_work` already serialises every writer. The engine takes it in place of `lock_subject` and
+`lock_memberships_of` in a store without them; in a store with both, no engine function takes it.
 
 ## Unsupported operations
 

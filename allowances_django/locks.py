@@ -9,7 +9,7 @@ import hashlib
 
 from allowances.types import SubjectRef
 
-#: Name of the ``AllowancesLock`` row that serialises membership changes.
+#: Name of the ``AllowancesLock`` row of the store-wide membership lock (``Store.lock_memberships``).
 MEMBERSHIP_LOCK_NAME = "membership"
 
 #: Length of the ``AllowancesLock.name`` column (``allowances_django.models.NAME_MAX_LENGTH``).
