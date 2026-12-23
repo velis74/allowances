@@ -115,8 +115,9 @@ await remove_member(user, board) # True
 ```
 
 `add_member` raises `MembershipCycleError` when the group is the member itself or already one of its members, directly
-or through other groups; an existing membership is left as it is. Membership changes are serialised, so two concurrent
-`add_member` calls cannot form a cycle together.
+or through other groups; an existing membership is left as it is. Membership changes that read or change the
+memberships of a common subject run one after another, so two concurrent `add_member` calls cannot form a cycle
+together ([Membership locks](/api/core#membership-locks)).
 
 `peek` and `fulfill` expand every subject passed to them with its groups under the same key: `{"user": user}` stands for
 the user, then the board, then the club. A step `("grant", "user")` therefore finds a right held by the user or by any

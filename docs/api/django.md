@@ -21,7 +21,7 @@ from allowances_django.shortcuts import (
     open_wallet, acquire_wallet, credit, transfer, adjust_wallet, close_wallet, consumed,
     archive_expired_wallets, find_unattached_fulfillment_records, transactions_for_object,
     transactions_for_wallet, transactions_for_subject, is_reversed,
-    add_member, remove_member, groups_of, effective_allowances, reassign_subject,
+    add_member, remove_member, lock_subjects, groups_of, effective_allowances, reassign_subject,
 )
 ```
 
@@ -51,6 +51,7 @@ async def transactions_for_subject(subject, *, kinds=None, since=None, until=Non
 async def is_reversed(guid, *, lock=False, store=None) -> bool
 async def add_member(member, group, *, store=None)
 async def remove_member(member, group, *, store=None) -> bool
+async def lock_subjects(subjects, *, store=None)
 async def groups_of(obj, *, store=None) -> list
 async def effective_allowances(subject, *, at=None, wallet_types=None, currencies=None,
                                store=None) -> list[Allowance]
@@ -69,8 +70,9 @@ object is left out.
 `transactions_for_object` is [`allowances.transactions_for_object`](/api/core#transactions-for-object) with the store
 supplied; `obj` is a model instance or an `ObjectRef`, converted as by `attach`.
 [`transactions_for_wallet`](/api/core#transactions-for-wallet),
-[`transactions_for_subject`](/api/core#transactions-for-subject) and [`is_reversed`](/api/core#is-reversed) are the
-engine functions with the store supplied.
+[`transactions_for_subject`](/api/core#transactions-for-subject), [`is_reversed`](/api/core#is-reversed) and
+[`lock_subjects`](/api/core#lock-subjects) are the engine functions with the store supplied; `lock_subjects` is called
+inside the caller's `async with store.unit_of_work():` with that `store`.
 
 `reassign_subject` is [`allowances.reassign_subject`](/api/core#reassign-subject) with the store supplied; `old` and
 `new` are model instances or `SubjectRef`s. See [Merging duplicate subjects](/guide/merging-subjects).
@@ -139,12 +141,13 @@ async def live_wallet_ids(*, subject, wallet_type, currency, at) -> list
 `resolve` is [`subjects.resolve`](#subjects). `live_wallet_ids` returns, ascending, the ids of the live wallets of
 `subject` with that type and currency whose `valid_until` is empty or after `at`, wallets not yet valid included.
 
-`lock_wallets` is `select_for_update()` ordered by `id` where the database has it. `lock_memberships` locks the
-`AllowancesLock` row `MEMBERSHIP_LOCK_NAME` (`"membership"`) with `select_for_update()`. A missing row is created in
-the current transaction; when a concurrent transaction created it and the isolation level hides it (REPEATABLE READ,
-SERIALIZABLE), `lock_memberships` raises `django.db.OperationalError` and a retry succeeds. `lock_subject` locks the
-row `subject_lock_name(subject)` (`allowances_django.locks`: `"subject:<type>:<id>"`, or `"subject:"` and a SHA-256
-when that is longer than the column) the same way; the adorm store locks the same rows. See
+`lock_wallets` is `select_for_update()` ordered by `id` where the database has it. `lock_subject` locks the
+`AllowancesLock` row `subject_lock_name(subject)` (`allowances_django.locks`: `"subject:<type>:<id>"`, or `"subject:"`
+and a SHA-256 when that is longer than the column) with `select_for_update()`. A missing row is inserted in the current
+transaction; when a concurrent transaction created it and the isolation level hides it (REPEATABLE READ, SERIALIZABLE),
+`django.db.OperationalError` is raised and a retry succeeds. `lock_memberships_of` locks the row
+`memberships_lock_name(subject)` (`"memberships:<type>:<id>"`, hashed the same way) and `lock_memberships` the row
+`MEMBERSHIP_LOCK_NAME` (`"membership"`) the same way. The adorm store locks the same rows. See
 [Concurrency](/backends/django#concurrency).
 
 Row-to-value converters, for reports written against the models (`allowances_django.store`, also
@@ -304,12 +307,14 @@ live tables, under `original_wallet_id` and `original_transaction_id`, to revers
 ### `AllowancesLock`
 
 `name` (primary key). A row that the stores lock with `select_for_update()` to serialise one kind of change; the row
-`"membership"` serialises membership changes, a row `"subject:..."` the calls of `acquire_wallet` and `reassign_subject`
-for one subject. The store creates a missing row, so the table has a row for every subject those functions locked. It
+`"membership"` is the membership lock, a row `"subject:..."` serialises the calls of `acquire_wallet` and
+`reassign_subject` for one subject, a row `"memberships:..."` the membership changes that read or change the memberships
+of one subject. The store creates a missing row, so the table has a row for every subject those functions locked. It
 holds no data.
 
-The library never deletes a `"subject:..."` row: the table grows by one short row per subject that `acquire_wallet` or
-`reassign_subject` has locked, the merged `old` subject included, and no other table references it. Deleting rows,
+The library never deletes a `"subject:..."` or `"memberships:..."` row: the table grows by up to two short rows per
+subject that `acquire_wallet`, a membership change, `reassign_subject` or `lock_subjects` has locked, the merged `old`
+subject included, and no other table references them. Deleting rows,
 for example of subjects that no longer exist, is safe at any time: a delete waits for a unit of work that holds the
 row, and the next lock of that subject creates it again.
 

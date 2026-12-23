@@ -126,7 +126,7 @@ Eight, all prefixed `allowances_` (the app label is `allowances`, not `allowance
 | `allowances_membership` | Direct memberships of subjects in groups |
 | `allowances_walletarchive` | Drained and expired wallets |
 | `allowances_transactionarchive` | Their entries |
-| `allowances_allowanceslock` | Named rows locked to serialise membership changes |
+| `allowances_allowanceslock` | Named rows locked to serialise wallet acquisition and membership changes |
 
 ## Why there is no ContentType
 
@@ -183,18 +183,34 @@ row; the engine reads the record again and takes the wallet from the table it is
 `WalletArchive` row). `reassign_subject` locks the `WalletArchive` rows of `old` in the same ascending pass
 (`lock_archived_wallet`), so a restore waits for the merge and inserts the wallet under `new`.
 
-`lock_memberships` locks the `AllowancesLock` row `"membership"` with `SELECT ... FOR UPDATE`, held until the
-transaction ends, so two concurrent `add_member` calls cannot each pass the cycle check and together form a cycle.
-Migration `0004_allowanceslock` creates the row. A missing row (an emptied table, a restored dump) is created in the
-caller's transaction and locked. When two transactions create it at once, the second waits for the first; under
-REPEATABLE READ or SERIALIZABLE the row the first created is not visible to the second, which then raises
-`django.db.OperationalError`, and retrying the operation succeeds. On MySQL the same race can end in a deadlock error,
-also resolved by a retry. On SQLite, which has no `FOR UPDATE`, the `IMMEDIATE` write lock serialises
-them and no row is used.
+`lock_subject` locks one `AllowancesLock` row per subject (`"subject:<type>:<id>"`) with `SELECT ... FOR UPDATE`, held
+until the transaction ends, so two concurrent `acquire_wallet` calls for one subject cannot both find no wallet and
+open one each. `lock_memberships_of` locks another row per subject (`"memberships:<type>:<id>"`) the same way, so two
+membership changes that lock the memberships of a common subject run one after another
+([Membership locks](/api/core#membership-locks)): two concurrent `add_member` calls cannot each pass the cycle check
+and together form a cycle, and changes in different tenants do not wait for each other. A row the transaction already
+holds is locked again without waiting. A missing row is inserted in the caller's transaction
+(`bulk_create(..., ignore_conflicts=True)`, no savepoint) and locked; a transaction that inserts the same row meanwhile
+waits until the first one ends. Under REPEATABLE READ or SERIALIZABLE a row a concurrent transaction committed after
+the snapshot cannot be locked, and the operation raises `django.db.OperationalError`; retrying it succeeds. On SQLite,
+which has no `FOR UPDATE`, the `IMMEDIATE` write lock serialises them and no row is used. The rows are not deleted; see
+[`AllowancesLock`](/api/django#allowanceslock).
 
-`lock_subject` locks one `AllowancesLock` row per subject (`"subject:<type>:<id>"`) the same way, created on its first
-use, so two concurrent `acquire_wallet` calls for one subject cannot both find no wallet and open one each. The rows
-are not deleted; see [`AllowancesLock`](/api/django#allowanceslock).
+On MySQL and MariaDB (InnoDB) under REPEATABLE READ, their default isolation level, `SELECT ... FOR UPDATE` of a row
+that does not exist yet takes a gap lock on the index range around its name, and gap locks of different transactions do
+not exclude each other but block their inserts into that range. Two units of work that each lock a subject not locked
+before, with names in the same range of the primary key (subjects of different tenants included), can then wait for
+each other's insert; InnoDB rolls one of them back with a deadlock error, and a retry succeeds. A row that exists takes
+a record lock only, so this happens at most once per subject and kind of lock. Under READ COMMITTED InnoDB takes no gap
+lock for the `SELECT`. To keep first uses out of concurrent units of work, call
+[`lock_subjects`](/api/core#lock-subjects) for a new subject in a short unit of work of its own when the subject is
+created: it commits the subject's rows. InnoDB keeps the row locks of a rolled-back savepoint, so a membership change
+whose locking pass repeats can also end with a deadlock error, resolved by a retry.
+
+`lock_memberships` locks the row `"membership"` the same way (migration `0004_allowanceslock` creates it). The engine
+does not call it on these stores, which have `lock_subject` and `lock_memberships_of`, so holding it excludes no
+membership change and no `acquire_wallet`. Code that writes memberships itself (`add_membership`, `remove_membership`)
+locks their members and groups with [`lock_subjects`](/api/core#lock-subjects) first.
 
 ## SQLite
 

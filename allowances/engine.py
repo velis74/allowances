@@ -982,6 +982,43 @@ async def _lock_subjects(store: Store, subjects: Iterable[SubjectRef]) -> None:
         await lock(subject=subject)
 
 
+def _membership_lock(store: Store) -> Callable[..., Awaitable[None]] | None:
+    """The store's optional ``lock_memberships_of``, used only together with ``lock_subject``; else ``None``."""
+    if getattr(store, "lock_subject", None) is None:
+        return None
+    return getattr(store, "lock_memberships_of", None)
+
+
+async def _lock_memberships_of(store: Store, subjects: Iterable[SubjectRef]) -> None:
+    """
+    Lock the memberships of ``subjects`` with :func:`_membership_lock`, in ascending ``str(subject)``; without it, take
+    the membership lock.
+    """
+    lock = _membership_lock(store)
+    if lock is None:
+        await store.lock_memberships()
+        return
+    for subject in sorted(set(subjects), key=str):
+        await lock(subject=subject)
+
+
+async def lock_subjects(store: Store, subjects: Iterable[SubjectRef]) -> None:
+    """
+    Lock ``subjects`` for the rest of the caller's unit of work as :func:`acquire_wallet` and the membership changes
+    lock them: every subject with ``lock_subject``, then the memberships of every subject with
+    ``lock_memberships_of``, each in ascending ``str(subject)``. A later call in the unit of work that locks one of
+    them again does not wait. Outside a unit of work of the caller the locks end when it returns.
+
+    A unit of work that makes several calls which lock subjects (``acquire_wallet``, ``add_member``,
+    ``remove_member``, ``reassign_subject``) calls it first with the subjects of all of them, so two such units of
+    work over common subjects cannot wait for each other in a cycle.
+    """
+    subjects = set(subjects)
+    async with store.unit_of_work():
+        await _lock_subjects(store, subjects)
+        await _lock_memberships_of(store, subjects)
+
+
 async def acquire_wallet(store: Store, subject: SubjectRef, spec: WalletSpec, *, source: str) -> Wallet:
     """
     The oldest wallet of ``subject`` valid now with the type and currency of ``spec`` and with ``source``; when there
@@ -1498,18 +1535,137 @@ async def _levels(store: Store, subject: SubjectRef) -> list[list[SubjectRef]]:
         levels.append(following)
 
 
+class _Walk:
+    """
+    ``starts`` and every subject reached from them by ``step`` (one call per level: a level's subjects in, their
+    neighbours out), each once. ``returns`` is set once a step reaches one of ``starts``.
+    """
+
+    def __init__(
+        self, starts: Sequence[SubjectRef], step: Callable[[list[SubjectRef]], Awaitable[list[SubjectRef]]]
+    ) -> None:
+        self.subjects = list(dict.fromkeys(starts))
+        self.returns = False
+        self._starts = set(self.subjects)
+        self._seen = set(self.subjects)
+        self._frontier = list(self.subjects)
+        self._step = step
+
+    @property
+    def done(self) -> bool:
+        return not self._frontier
+
+    async def advance(self) -> None:
+        following = []
+        for subject in await self._step(self._frontier):
+            self.returns = self.returns or subject in self._starts
+            if subject not in self._seen:
+                self._seen.add(subject)
+                following.append(subject)
+        self.subjects.extend(following)
+        self._frontier = following
+
+    async def finish(self) -> list[SubjectRef]:
+        while not self.done:
+            await self.advance()
+        return self.subjects
+
+
+def _upward(store: Store) -> Callable[[list[SubjectRef]], Awaitable[list[SubjectRef]]]:
+    async def step(members: list[SubjectRef]) -> list[SubjectRef]:
+        return [group for _member, group in await store.memberships_of(members=members)]
+
+    return step
+
+
+def _downward(store: Store) -> Callable[[list[SubjectRef]], Awaitable[list[SubjectRef]]] | None:
+    """The step to the direct members, with the store's optional ``memberships_in``; ``None`` without it."""
+    memberships_in = getattr(store, "memberships_in", None)
+    if memberships_in is None:
+        return None
+
+    async def step(groups: list[SubjectRef]) -> list[SubjectRef]:
+        return [member for member, _group in await memberships_in(groups=groups)]
+
+    return step
+
+
+class _ReadGrew(Exception):
+    """Raised inside the savepoint of a locking pass whose read names a subject the pass did not lock."""
+
+    def __init__(self, subjects: set[SubjectRef]) -> None:
+        super().__init__()
+        self.subjects = subjects
+
+
+async def _lock_membership_graph(store: Store, read: Callable[[], Awaitable[tuple[set[SubjectRef], object]]]) -> object:
+    """
+    Run ``read()`` -> ``(subjects, value)``, lock the memberships of the subjects it names (:func:`_membership_lock`)
+    in ascending ``str(subject)``, read again and return that read's ``value``. When the read under the locks names a
+    subject not yet locked, the pass runs again over both sets; each pass runs in a nested unit of work, rolled back
+    before the next one, so on PostgreSQL no pass waits while holding a lock out of ascending order. Without
+    ``_membership_lock``: the membership lock, then one read. Correctness: "Membership locks" in the API reference.
+    """
+    lock = _membership_lock(store)
+    if lock is None:
+        await store.lock_memberships()
+        return (await read())[1]
+    wanted, value = await read()
+    while True:
+        try:
+            async with store.unit_of_work():
+                for subject in sorted(wanted, key=str):
+                    await lock(subject=subject)
+                subjects, value = await read()
+                if not subjects <= wanted:
+                    raise _ReadGrew(subjects)
+        except _ReadGrew as grew:
+            wanted |= grew.subjects
+            continue
+        return value
+
+
+async def _cycle_read(store: Store, member: SubjectRef, group: SubjectRef) -> tuple[set[SubjectRef], bool]:
+    """
+    The subjects a cycle check of ``member`` joining ``group`` reads, with ``member`` and ``group``, and whether the
+    membership would form a cycle. Walks down from ``member`` (its transitive members, with the store's
+    ``memberships_in``) and up from ``group`` (its transitive groups), one level at a time, always advancing the walk
+    that has reached fewer subjects (the downward one on a tie), and uses the first walk that ends: a member without
+    members of its own reads one level, a team of many members joining a club reads up from the club.
+    """
+    up = _Walk([group], _upward(store))
+    downward = _downward(store)
+    down = _Walk([member], downward) if downward is not None else None
+    while True:
+        if down is not None and len(down.subjects) <= len(up.subjects):
+            await down.advance()
+            if down.done:
+                return {*down.subjects, group}, group in down.subjects
+        else:
+            await up.advance()
+            if up.done:
+                return {*up.subjects, member}, member in up.subjects
+
+
 async def add_member(store: Store, member: SubjectRef, group: SubjectRef) -> None:
     """
     Make ``member`` a direct member of ``group``. An existing membership is left as it is.
 
-    Membership changes are serialised (:meth:`~allowances.store.Store.lock_memberships`) so two
-    concurrent additions cannot form a cycle together. Raises
-    :class:`~allowances.errors.MembershipCycleError` when ``member`` is ``group`` or ``group`` is
-    already, directly or transitively, a member of ``member``.
+    Raises :class:`~allowances.errors.MembershipCycleError` when ``member`` is ``group`` or ``group`` is already,
+    directly or transitively, a member of ``member``. The check runs under the membership locks
+    (``lock_memberships_of``) of ``member``, ``group`` and the subjects it reads (the transitive members of ``member``
+    or the transitive groups of ``group``), so two concurrent additions cannot form a cycle together, and additions in
+    unconnected parts of the membership graph do not wait for each other. A store without ``lock_subject`` and
+    ``lock_memberships_of`` takes the membership lock instead.
     """
+    if member == group:
+        raise MembershipCycleError(f"{member} cannot become a member of {group}: it would form a cycle")
     async with store.unit_of_work():
-        await store.lock_memberships()
-        if member == group or member in await groups_of(store, group):
+
+        async def read() -> tuple[set[SubjectRef], bool]:
+            return await _cycle_read(store, member, group)
+
+        if await _lock_membership_graph(store, read):
             raise MembershipCycleError(f"{member} cannot become a member of {group}: it would form a cycle")
         if (member, group) in await store.memberships_of(members=[member]):
             return
@@ -1517,9 +1673,12 @@ async def add_member(store: Store, member: SubjectRef, group: SubjectRef) -> Non
 
 
 async def remove_member(store: Store, member: SubjectRef, group: SubjectRef) -> bool:
-    """Remove the direct membership of ``member`` in ``group``. Returns whether it existed."""
+    """
+    Remove the direct membership of ``member`` in ``group``. Returns whether it existed. Locks the memberships of
+    ``member`` and ``group`` (a store without ``lock_subject`` and ``lock_memberships_of``: the membership lock).
+    """
     async with store.unit_of_work():
-        await store.lock_memberships()
+        await _lock_memberships_of(store, [member, group])
         return await store.remove_membership(member=member, group=group)
 
 
@@ -1528,21 +1687,19 @@ async def remove_member(store: Store, member: SubjectRef, group: SubjectRef) -> 
 # -------------------------------------------------------------------------------------------------
 
 
-async def _merge_forms_cycle(store: Store, old: SubjectRef, new: SubjectRef) -> bool:
-    """Whether ``old`` and ``new`` taken as one subject would be, directly or transitively, a group of itself."""
-    merged = {old, new}
-    seen = set(merged)
-    level = [old, new]
-    while level:
-        following = []
-        for _member, group in await store.memberships_of(members=level):
-            if group in merged:
-                return True
-            if group not in seen:
-                seen.add(group)
-                following.append(group)
-        level = following
-    return False
+async def _merge_read(store: Store, old: SubjectRef, new: SubjectRef) -> tuple[set[SubjectRef], bool]:
+    """
+    The subjects a merge of ``old`` into ``new`` locks and whether ``old`` and ``new`` taken as one subject would be,
+    directly or transitively, a group of itself. The subjects are ``old``, ``new``, their transitive groups (read by
+    the cycle check) and, with the store's ``memberships_in``, the direct members of ``old``, whose memberships the
+    merge rewrites.
+    """
+    up = _Walk([old, new], _upward(store))
+    subjects = set(await up.finish())
+    downward = _downward(store)
+    if downward is not None:
+        subjects.update(await downward([old]))
+    return subjects, up.returns
 
 
 def _consolidable(wallet: Wallet, at: datetime) -> bool:
@@ -1618,10 +1775,12 @@ async def reassign_subject(
     wallets and wallets with an ``allotment`` are not consolidated; they move like the others, and the next
     :func:`plan_switch` of ``new`` closes the plan wallets.
 
-    The wallets of ``old`` (with ``actors`` also those holding an entry made by ``old``, with ``consolidate`` also the
-    live wallets of ``new``) are locked one at a time in ascending id, archived ones with the store's optional
-    ``archived_wallet_ids`` and ``lock_archived_wallet``, so an :func:`unfulfill` that restores an archived wallet of
-    ``old`` waits for the merge and restores it under ``new``.
+    ``old`` and ``new`` are locked with ``lock_subject``, then the memberships of ``old``, ``new``, their transitive
+    groups and the direct members of ``old`` with ``lock_memberships_of``. The wallets of ``old`` (with ``actors`` also
+    those holding an entry made by ``old``, with ``consolidate`` also the live wallets of ``new``) are locked one at a
+    time in ascending id, archived ones with the store's optional ``archived_wallet_ids`` and ``lock_archived_wallet``,
+    so an :func:`unfulfill` that restores an archived wallet of ``old`` waits for the merge and restores it under
+    ``new``.
 
     Raises :class:`~allowances.errors.MembershipCycleError` when the merged memberships would form a cycle, and
     :class:`~allowances.errors.UnsupportedOperationError` when the store has no ``subject_wallet_ids`` or
@@ -1635,8 +1794,11 @@ async def reassign_subject(
         raise UnsupportedOperationError(f"{type(store).__name__} does not implement reassign_subject")
     async with store.unit_of_work():
         await _lock_subjects(store, [old, new])
-        await store.lock_memberships()
-        if await _merge_forms_cycle(store, old, new):
+
+        async def read() -> tuple[set[SubjectRef], bool]:
+            return await _merge_read(store, old, new)
+
+        if await _lock_membership_graph(store, read):
             raise MembershipCycleError(f"{old} cannot be merged into {new}: their memberships would form a cycle")
         read_archived = getattr(store, "archived_wallet_ids", None)
         take_archived = getattr(store, "lock_archived_wallet", None)

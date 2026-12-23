@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.6.0 — 2026-12-23
+
+### Breaking
+
+- `Store.lock_memberships()` no longer excludes membership changes on a store with `lock_subject` and
+  `lock_memberships_of` (every bundled store): the engine does not take it there. Code that writes memberships itself
+  (`add_membership`, `remove_membership`) under `lock_memberships()` locks the member and the group with
+  `lock_subjects` (or the store's `lock_memberships_of`) instead.
+- Membership changes of 0.5 and 0.6 processes do not exclude each other: switch every process that writes memberships
+  at once, or stop membership changes during the switch (see the upgrading guide).
+
+### Added
+
+- `lock_subjects(store, subjects)` (also in `allowances.sync` and both Django shortcut modules): locks `subjects` as
+  `acquire_wallet` and the membership changes lock them, each kind in one ascending pass, for the rest of the caller's
+  unit of work. A unit of work that composes several calls which lock subjects calls it first; the calls then find
+  their locks held.
+- Store port: optional method `lock_memberships_of(*, subject)`, a lock per subject for membership changes, separate
+  from `lock_subject`. `MemoryStore`, both Django stores and `AdormStore` implement it; the Django and adorm stores lock
+  the `AllowancesLock` row `"memberships:<type>:<id>"` (`allowances_django.locks.memberships_lock_name`).
+- Store port: optional method `memberships_in(*, groups)`, the direct `(member, group)` pairs whose group is any of
+  `groups`, oldest first. `MemoryStore`, both Django stores and `AdormStore` implement it.
+
+### Changed
+
+- `add_member`, `remove_member` and `reassign_subject` no longer take the membership lock on a store with
+  `lock_subject` and `lock_memberships_of`; they lock the memberships of the subjects they read or change with
+  `lock_memberships_of`. `add_member` locks the member, the group and the subjects its cycle check reads: walking down
+  from the member (its transitive members, with `memberships_in`) or up from the group (its transitive groups),
+  advancing the walk that has reached fewer subjects and using the first one that ends; a member without members of
+  its own locks only itself and the group, a team joining a club locks the club's transitive groups, not the team's
+  members. `remove_member` locks the member and the group; `reassign_subject` locks `old` and `new` with
+  `lock_subject`, then the memberships of `old`, `new`, their transitive groups and the direct members of `old`. The
+  subjects are locked in ascending `str(subject)`; when a membership change commits between the check's read and its
+  locks, the locks are taken again in a nested unit of work after rolling the first pass back. Concurrent additions
+  still cannot form a cycle together, and membership changes in unconnected parts of the membership graph (other
+  tenants) no longer wait for each other. A unit of work that calls `acquire_wallet` and then `add_member` does not
+  wait in a cycle with one that does the same for another subject of the membership. A store without `lock_subject`
+  or `lock_memberships_of` keeps the membership lock.
+- The Django and adorm stores insert a missing `AllowancesLock` row without a savepoint, ignoring a conflicting insert,
+  so a rolled-back nested unit of work releases the row as well as its lock. Under REPEATABLE READ or SERIALIZABLE, a
+  row a concurrent transaction committed after the snapshot raises `OperationalError` as before.
+
 ## 0.5.3 — 2026-12-16
 
 ### Added

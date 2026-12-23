@@ -1,5 +1,44 @@
 # Upgrading
 
+## Upgrading to 0.6
+
+### `lock_memberships` no longer excludes membership changes
+
+`add_member`, `remove_member` and `reassign_subject` do not take `Store.lock_memberships()` on a store with
+`lock_subject` and `lock_memberships_of`, which every bundled store has. Code that writes memberships itself
+(`store.add_membership`, `store.remove_membership`) under `lock_memberships()` no longer excludes the engine's
+membership changes and can let them form a cycle together with its writes. Lock the member and the group of each
+membership it writes with [`lock_subjects`](/api/core#lock-subjects) (or the store's `lock_memberships_of`) in the same
+unit of work, before the writes and before any wallet lock.
+
+### Membership changes lock the memberships of subjects, not the membership lock
+
+`add_member`, `remove_member` and `reassign_subject` lock the memberships of the subjects they read or change with the
+store's `lock_memberships_of` instead of taking `Store.lock_memberships()`, so a long unit of work that changes
+memberships of one tenant no longer blocks membership changes of the others
+([Membership locks](/api/core#membership-locks)). Nothing to migrate: the bundled stores create a subject's
+`AllowancesLock` rows on their first use.
+
+A unit of work that makes several calls which lock subjects locks them call by call. Two such units of work over
+common subjects in different orders (two imports adding the same members) can end with a deadlock error. Call
+[`lock_subjects`](/api/core#lock-subjects) first in such a unit of work, with the subjects of all its calls; without it,
+retry on a deadlock error. A unit of work that calls `acquire_wallet` before its membership changes, as recommended for
+0.5.3, needs no change.
+
+Custom backends: a store with `lock_subject` and the new optional `lock_memberships_of(*, subject)` gets the new
+locking; one without them keeps the membership lock. The new optional `memberships_in(*, groups)` lets `add_member` lock
+only the member and the group when the member has no members of its own. See
+[Writing a backend](/backends/writing-a-backend).
+
+### Switch every process at once
+
+A 0.5 process locks membership changes with the membership lock (the `AllowancesLock` row `"membership"`), a 0.6
+process with the per-subject rows `"memberships:..."`; the two do not exclude each other. While processes of both
+versions change memberships of one database, two concurrent additions, one from each version, can together store a
+membership cycle. Switch every process that writes memberships (web, workers, scheduled jobs) to 0.6 at once, or stop
+membership changes until no 0.5 process runs. `acquire_wallet` of both versions locks the same `"subject:..."` row and
+needs no such care.
+
 ## Upgrading to 0.5
 
 ### Django: run the migration

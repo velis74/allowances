@@ -37,6 +37,7 @@ SHORTCUTS = [
     "fulfill",
     "groups_of",
     "is_reversed",
+    "lock_subjects",
     "open_wallet",
     "peek",
     "plan_switch",

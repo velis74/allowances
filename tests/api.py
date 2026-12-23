@@ -101,6 +101,7 @@ find_unattached_fulfillment_records = _twin("find_unattached_fulfillment_records
 fulfill = _twin("fulfill")
 groups_of = _twin("groups_of")
 is_reversed = _twin("is_reversed")
+lock_subjects = _twin("lock_subjects")
 open_wallet = _twin("open_wallet")
 peek = _twin("peek")
 plan_switch = _twin("plan_switch")

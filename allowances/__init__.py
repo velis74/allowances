@@ -38,6 +38,7 @@ from allowances.engine import (
     fulfill,
     groups_of,
     is_reversed,
+    lock_subjects,
     open_wallet,
     peek,
     plan_switch,
@@ -78,7 +79,7 @@ from allowances.types import (
 )
 from allowances.windows import window_start
 
-__version__ = "0.5.3"
+__version__ = "0.6.0"
 
 __all__ = [
     "DEFAULT_REFUND_WINDOW",
@@ -126,6 +127,7 @@ __all__ = [
     "fulfill",
     "groups_of",
     "is_reversed",
+    "lock_subjects",
     "open_wallet",
     "peek",
     "plan_switch",
