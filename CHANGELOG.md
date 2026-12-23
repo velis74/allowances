@@ -8,6 +8,8 @@
   `lock_memberships_of` (every bundled store): the engine does not take it there. Code that writes memberships itself
   (`add_membership`, `remove_membership`) under `lock_memberships()` locks the member and the group with
   `lock_subjects` (or the store's `lock_memberships_of`) instead.
+- Membership changes of 0.5 and 0.6 processes do not exclude each other: switch every process that writes memberships
+  at once, or stop membership changes during the switch (see the upgrading guide).
 
 ### Added
 

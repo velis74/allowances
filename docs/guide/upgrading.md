@@ -30,6 +30,15 @@ locking; one without them keeps the membership lock. The new optional `membershi
 only the member and the group when the member has no members of its own. See
 [Writing a backend](/backends/writing-a-backend).
 
+### Switch every process at once
+
+A 0.5 process locks membership changes with the membership lock (the `AllowancesLock` row `"membership"`), a 0.6
+process with the per-subject rows `"memberships:..."`; the two do not exclude each other. While processes of both
+versions change memberships of one database, two concurrent additions, one from each version, can together store a
+membership cycle. Switch every process that writes memberships (web, workers, scheduled jobs) to 0.6 at once, or stop
+membership changes until no 0.5 process runs. `acquire_wallet` of both versions locks the same `"subject:..."` row and
+needs no such care.
+
 ## Upgrading to 0.5
 
 ### Django: run the migration
