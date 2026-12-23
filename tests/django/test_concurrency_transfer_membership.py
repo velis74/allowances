@@ -19,7 +19,7 @@ import allowances.sync
 
 from allowances.errors import InsufficientBalanceError, MembershipCycleError
 from allowances.types import SubjectRef, TransactionKind
-from allowances_django.locks import subject_lock_name
+from allowances_django.locks import memberships_lock_name
 from allowances_django.models import (
     AllowancesLock,
     Membership,
@@ -244,7 +244,7 @@ async def test_add_member_works_after_the_lock_table_was_emptied(store_factory):
 
     assert await Membership.objects.filter(member_id=1, group_id=1).acount() == 1
     if connection.features.has_select_for_update:
-        names = {"subject:auth.user:1", "subject:auth.group:1"}
+        names = {"memberships:auth.user:1", "memberships:auth.group:1"}
         assert {n async for n in AllowancesLock.objects.values_list("name", flat=True)} == names
 
 
@@ -266,7 +266,7 @@ def test_lock_row_created_after_the_snapshot_under_repeatable_read_raises_then_a
 
     def create_lock_row_elsewhere():
         try:
-            AllowancesLock.objects.create(name=subject_lock_name(alice))
+            AllowancesLock.objects.create(name=memberships_lock_name(alice))
         finally:
             connection.close()
 
@@ -322,7 +322,7 @@ async def test_adorm_lock_row_created_after_the_snapshot_under_repeatable_read_r
         with pytest.raises(adorm.OperationalError):
             async with store.unit_of_work():
                 assert await store.memberships_of(members=[alice]) == []  # takes the snapshot
-                await AllowancesLock.objects.acreate(name=subject_lock_name(alice))  # another connection, committed
+                await AllowancesLock.objects.acreate(name=memberships_lock_name(alice))  # another connection, committed
                 await add_member(store, alice, editors)
 
         await add_member(store, alice, editors)

@@ -99,12 +99,13 @@ models) and `live_wallet_ids(...)`.
 - A locked `get_record` is `FOR NO KEY UPDATE` where the profile's driver supports it, plain `FOR UPDATE` otherwise; see
   [Django backend concurrency](/backends/django#concurrency) for why.
 - `lock_subject` locks the `AllowancesLock` row of the subject, the one the Django store locks
-  (`"subject:<type>:<id>"`), with `SELECT ... FOR UPDATE`, and `lock_memberships` the row `"membership"`. A missing row
+  (`"subject:<type>:<id>"`), with `SELECT ... FOR UPDATE`, `lock_memberships_of` the row of the subject's memberships
+  (`"memberships:<type>:<id>"`) and `lock_memberships` the row `"membership"`. A missing row
   is inserted with `bulk_create(..., ignore_conflicts=True)` in the unit of work, without a savepoint; when a
   concurrent unit of work created it and the isolation level hides it (REPEATABLE READ, SERIALIZABLE),
   `adorm.OperationalError` is raised, and a retry succeeds.
 - `memberships_in` reads the memberships of the given groups, so `add_member` of a member without members of its own
-  locks only the member and the group ([Membership locks](/api/core#membership-locks)).
+  locks only the memberships of the member and the group ([Membership locks](/api/core#membership-locks)).
 - On SQLite (Django driver) `select_for_update` compiles to a plain select and the transaction's write lock serialises
   writers; set `transaction_mode` to `IMMEDIATE` as for the [Django backend](/backends/django#sqlite).
 

@@ -318,6 +318,14 @@ async def remove_member(member, group, *, store: Store | None = None) -> bool:
     return await engine.remove_member(get_store(store), subject_ref(member), subject_ref(group))
 
 
+async def lock_subjects(subjects, *, store: Store | None = None) -> None:
+    """
+    Lock ``subjects`` (model instances or subject references) for the rest of the caller's unit of work, before
+    several calls that lock subjects; see :func:`allowances.engine.lock_subjects`.
+    """
+    await engine.lock_subjects(get_store(store), [subject_ref(subject) for subject in subjects])
+
+
 async def reassign_subject(
     old, new, *, actors: bool = True, consolidate: bool = False, store: Store | None = None
 ) -> None:

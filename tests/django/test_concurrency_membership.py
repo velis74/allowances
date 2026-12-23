@@ -6,14 +6,18 @@ other. Each test runs once per store that keeps its data in the database (``stor
 
 import asyncio
 
+from decimal import Decimal
+
 import pytest
 
-from django.db import connection
+from asgiref.sync import sync_to_async
+from django.db import connection, DatabaseError, transaction
 
 from allowances.errors import MembershipCycleError
-from allowances.types import SubjectRef
-from allowances_django.models import Membership
-from tests.api import add_member, reassign_subject, remove_member
+from allowances.types import SubjectRef, WalletSpec, WalletType
+from allowances_django.locks import memberships_lock_name, subject_lock_name
+from allowances_django.models import AllowancesLock, Membership
+from tests.api import acquire_wallet, add_member, lock_subjects, reassign_subject, remove_member
 from tests.django.test_concurrency import run_concurrently
 from tests.django.test_concurrency_reassign_subject import _first_then_second, BLOCKED_FOR
 
@@ -43,7 +47,7 @@ class _Without:
 VARIANTS = {
     "scoped": (),
     "upward only": ("memberships_in",),
-    "membership lock": ("lock_subject",),
+    "membership lock": ("lock_memberships_of",),
 }
 
 
@@ -189,7 +193,7 @@ async def test_a_member_joining_a_group_waits_for_an_open_addition_to_that_group
 
 
 class _PausedBeforeLocking:
-    """The store; its first ``lock_subject`` call waits for ``go``, after setting ``read``."""
+    """The store; its first ``lock_memberships_of`` call waits for ``go``, after setting ``read``."""
 
     def __init__(self, store):
         self._store = store
@@ -198,11 +202,11 @@ class _PausedBeforeLocking:
     def __getattr__(self, name):
         return getattr(self._store, name)
 
-    async def lock_subject(self, *, subject):
+    async def lock_memberships_of(self, *, subject):
         if not self.read.is_set():
             self.read.set()
             await asyncio.wait_for(self.go.wait(), 30)
-        await self._store.lock_subject(subject=subject)
+        await self._store.lock_memberships_of(subject=subject)
 
 
 @pytest.mark.skipif(connection.vendor != "postgresql", reason="needs row locks released at a rollback to a savepoint")
@@ -222,7 +226,7 @@ async def test_an_addition_whose_read_grew_waits_for_the_new_subject_without_hol
 
     async def hold_a():
         async with holding.unit_of_work():
-            await holding.lock_subject(subject=a)
+            await holding.lock_memberships_of(subject=a)
             held.set()
             await asyncio.wait_for(release.wait(), 30)
 
@@ -238,7 +242,7 @@ async def test_an_addition_whose_read_grew_waits_for_the_new_subject_without_hol
         assert not addition.done(), "the addition did not wait for a"
         for subject in (b, c):
             async with probing.unit_of_work():
-                await asyncio.wait_for(probing.lock_subject(subject=subject), NOT_BLOCKED_WITHIN)
+                await asyncio.wait_for(probing.lock_memberships_of(subject=subject), NOT_BLOCKED_WITHIN)
     finally:
         release.set()
         if holder is not None:
@@ -246,3 +250,127 @@ async def test_an_addition_whose_read_grew_waits_for_the_new_subject_without_hol
 
     await asyncio.wait_for(addition, 30)
     assert await Membership.objects.filter(group_type="group", group_id__in=["a", "b", "c", "d"]).acount() == 3
+
+
+def _in_step(steps, index, others_started):
+    """
+    Run ``steps`` in one unit of work; after the first step, wait up to ``BLOCKED_FOR`` until every other caller has
+    made its first step, so callers that do not wait for each other make their second steps while all hold the locks of
+    their first.
+    """
+    started = others_started[index]
+
+    async def run(store):
+        async with store.unit_of_work():
+            await steps[0](store)
+            started.set()
+            others = [event.wait() for i, event in enumerate(others_started) if i != index]
+            try:
+                await asyncio.wait_for(asyncio.gather(*others), BLOCKED_FOR)
+            except TimeoutError:
+                pass
+            for step in steps[1:]:
+                await step(store)
+
+    return run
+
+
+WALLET = WalletSpec(WalletType.CONSUMABLE, "credits", Decimal("0"))
+JOINING, JOINED = SubjectRef("auth.user", 10), SubjectRef("club", "j")  # str(JOINING) < str(JOINED)
+MEMBERS = [SubjectRef("auth.user", 11), SubjectRef("auth.user", 12)]
+TEAMS = [SubjectRef("team", "j1"), SubjectRef("team", "j2")]
+
+COMPOSED = {
+    "acquire_wallet of the group, then add_member / acquire_wallet of the member, then add_member": [
+        [
+            lambda s: acquire_wallet(s, JOINED, WALLET, source="credits"),
+            lambda s: add_member(s, JOINING, JOINED),
+        ],
+        [
+            lambda s: acquire_wallet(s, JOINING, WALLET, source="credits"),
+            lambda s: add_member(s, JOINING, JOINED),
+        ],
+    ],
+    "lock_subjects, then two additions in opposite orders": [
+        [
+            lambda s: lock_subjects(s, [*MEMBERS, *TEAMS]),
+            lambda s: add_member(s, MEMBERS[0], TEAMS[0]),
+            lambda s: add_member(s, MEMBERS[1], TEAMS[1]),
+        ],
+        [
+            lambda s: lock_subjects(s, [*MEMBERS, *TEAMS]),
+            lambda s: add_member(s, MEMBERS[1], TEAMS[1]),
+            lambda s: add_member(s, MEMBERS[0], TEAMS[0]),
+        ],
+    ],
+    "lock_subjects, then acquire_wallet and add_member in opposite orders": [
+        [
+            lambda s: lock_subjects(s, [JOINING, JOINED]),
+            lambda s: add_member(s, JOINING, JOINED),
+            lambda s: acquire_wallet(s, JOINED, WALLET, source="credits"),
+        ],
+        [
+            lambda s: lock_subjects(s, [JOINING, JOINED]),
+            lambda s: acquire_wallet(s, JOINED, WALLET, source="credits"),
+            lambda s: remove_member(s, JOINING, JOINED),
+        ],
+    ],
+}
+
+
+@pytest.mark.parametrize("case", list(COMPOSED))
+async def test_units_of_work_composing_subject_locking_calls_do_not_deadlock(store_factory, case):
+    """Each caller's calls interleave with the other's unless one waits for the other's locks."""
+    seeding = store_factory()
+    for subject in (JOINING, JOINED, *MEMBERS, *TEAMS):
+        await lock_subjects(seeding, [subject])  # commits the lock rows
+    callers = COMPOSED[case]
+    started = [asyncio.Event() for _ in callers]
+    stores = [store_factory(index + 1) for index in range(len(callers))]
+
+    async def work(index):
+        await _in_step(callers[index], index, started)(stores[index])
+
+    outcomes = await run_concurrently(work, count=len(callers))
+
+    assert outcomes == [None] * len(callers), [repr(o) for o in outcomes]
+
+
+class _RolledBack(Exception):
+    pass
+
+
+@pytest.mark.skipif(not connection.features.has_select_for_update_nowait, reason="needs SELECT ... FOR UPDATE NOWAIT")
+async def test_a_lock_taken_by_lock_subjects_outlives_a_rolled_back_nested_unit_of_work_that_locks_it_again(
+    store_factory,
+):
+    subject = SubjectRef("group", "relocked")
+    await lock_subjects(store_factory(), [subject])  # commits the lock rows
+    holding = store_factory(1)
+    held, release = asyncio.Event(), asyncio.Event()
+
+    async def hold():
+        async with holding.unit_of_work():
+            await lock_subjects(holding, [subject])
+            with pytest.raises(_RolledBack):
+                async with holding.unit_of_work():
+                    await asyncio.wait_for(holding.lock_memberships_of(subject=subject), NOT_BLOCKED_WITHIN)
+                    await asyncio.wait_for(holding.lock_subject(subject=subject), NOT_BLOCKED_WITHIN)
+                    raise _RolledBack
+            held.set()
+            await asyncio.wait_for(release.wait(), 30)
+
+    holder = asyncio.create_task(hold())
+    try:
+        await asyncio.wait_for(held.wait(), 30)
+        for name in (subject_lock_name(subject), memberships_lock_name(subject)):
+            with pytest.raises(DatabaseError):
+                await sync_to_async(_row_is_free)(name)
+    finally:
+        release.set()
+        await asyncio.wait_for(holder, 30)
+
+
+def _row_is_free(name):
+    with transaction.atomic():
+        return AllowancesLock.objects.select_for_update(nowait=True).get(name=name)

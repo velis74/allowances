@@ -185,13 +185,14 @@ row; the engine reads the record again and takes the wallet from the table it is
 
 `lock_subject` locks one `AllowancesLock` row per subject (`"subject:<type>:<id>"`) with `SELECT ... FOR UPDATE`, held
 until the transaction ends, so two concurrent `acquire_wallet` calls for one subject cannot both find no wallet and
-open one each, and two membership changes that lock a common subject run one after another
+open one each. `lock_memberships_of` locks another row per subject (`"memberships:<type>:<id>"`) the same way, so two
+membership changes that lock the memberships of a common subject run one after another
 ([Membership locks](/api/core#membership-locks)): two concurrent `add_member` calls cannot each pass the cycle check
-and together form a cycle, and changes in different tenants do not wait for each other. A missing row is inserted in
-the caller's transaction (`bulk_create(..., ignore_conflicts=True)`, no savepoint) and locked; a transaction that
-inserts the same row meanwhile waits until the first one ends. Under REPEATABLE READ or SERIALIZABLE a row a concurrent transaction
-committed after the snapshot cannot be locked, and the operation raises `django.db.OperationalError`; retrying it
-succeeds. On MySQL the same race can end in a deadlock error, also resolved by a retry. On SQLite, which has no
+and together form a cycle, and changes in different tenants do not wait for each other. A row the transaction already
+holds is locked again without waiting. A missing row is inserted in the caller's transaction
+(`bulk_create(..., ignore_conflicts=True)`, no savepoint) and locked; a transaction that inserts the same row meanwhile
+waits until the first one ends. Under REPEATABLE READ or SERIALIZABLE a row a concurrent transaction committed after
+the snapshot cannot be locked, and the operation raises `django.db.OperationalError`; retrying it succeeds. On MySQL the same race can end in a deadlock error, also resolved by a retry. On SQLite, which has no
 `FOR UPDATE`, the `IMMEDIATE` write lock serialises them and no row is used. The rows are not deleted; see
 [`AllowancesLock`](/api/django#allowanceslock).
 

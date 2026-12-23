@@ -982,6 +982,43 @@ async def _lock_subjects(store: Store, subjects: Iterable[SubjectRef]) -> None:
         await lock(subject=subject)
 
 
+def _membership_lock(store: Store) -> Callable[..., Awaitable[None]] | None:
+    """The store's optional ``lock_memberships_of``, used only together with ``lock_subject``; else ``None``."""
+    if getattr(store, "lock_subject", None) is None:
+        return None
+    return getattr(store, "lock_memberships_of", None)
+
+
+async def _lock_memberships_of(store: Store, subjects: Iterable[SubjectRef]) -> None:
+    """
+    Lock the memberships of ``subjects`` with :func:`_membership_lock`, in ascending ``str(subject)``; without it, take
+    the membership lock.
+    """
+    lock = _membership_lock(store)
+    if lock is None:
+        await store.lock_memberships()
+        return
+    for subject in sorted(set(subjects), key=str):
+        await lock(subject=subject)
+
+
+async def lock_subjects(store: Store, subjects: Iterable[SubjectRef]) -> None:
+    """
+    Lock ``subjects`` for the rest of the caller's unit of work as :func:`acquire_wallet` and the membership changes
+    lock them: every subject with ``lock_subject``, then the memberships of every subject with
+    ``lock_memberships_of``, each in ascending ``str(subject)``. A later call in the unit of work that locks one of
+    them again does not wait. Outside a unit of work of the caller the locks end when it returns.
+
+    A unit of work that makes several calls which lock subjects (``acquire_wallet``, ``add_member``,
+    ``remove_member``, ``reassign_subject``) calls it first with the subjects of all of them, so two such units of
+    work over common subjects cannot wait for each other in a cycle.
+    """
+    subjects = set(subjects)
+    async with store.unit_of_work():
+        await _lock_subjects(store, subjects)
+        await _lock_memberships_of(store, subjects)
+
+
 async def acquire_wallet(store: Store, subject: SubjectRef, spec: WalletSpec, *, source: str) -> Wallet:
     """
     The oldest wallet of ``subject`` valid now with the type and currency of ``spec`` and with ``source``; when there
@@ -1563,13 +1600,13 @@ class _ReadGrew(Exception):
 
 async def _lock_membership_graph(store: Store, read: Callable[[], Awaitable[tuple[set[SubjectRef], object]]]) -> object:
     """
-    Run ``read()`` -> ``(subjects, value)``, lock the subjects it names with the store's ``lock_subject`` in ascending
-    ``str(subject)``, read again and return that read's ``value``. When the read under the locks names a subject not
-    yet locked, the pass runs again over both sets; each pass runs in a nested unit of work, rolled back before the
-    next one, so on PostgreSQL no pass waits while holding a lock out of ascending order. Without ``lock_subject``:
-    the membership lock, then one read. Correctness: "Membership locks" in the API reference.
+    Run ``read()`` -> ``(subjects, value)``, lock the memberships of the subjects it names (:func:`_membership_lock`)
+    in ascending ``str(subject)``, read again and return that read's ``value``. When the read under the locks names a
+    subject not yet locked, the pass runs again over both sets; each pass runs in a nested unit of work, rolled back
+    before the next one, so on PostgreSQL no pass waits while holding a lock out of ascending order. Without
+    ``_membership_lock``: the membership lock, then one read. Correctness: "Membership locks" in the API reference.
     """
-    lock = getattr(store, "lock_subject", None)
+    lock = _membership_lock(store)
     if lock is None:
         await store.lock_memberships()
         return (await read())[1]
@@ -1615,10 +1652,11 @@ async def add_member(store: Store, member: SubjectRef, group: SubjectRef) -> Non
     Make ``member`` a direct member of ``group``. An existing membership is left as it is.
 
     Raises :class:`~allowances.errors.MembershipCycleError` when ``member`` is ``group`` or ``group`` is already,
-    directly or transitively, a member of ``member``. The check runs under the locks of ``member``, ``group`` and the
-    subjects it reads (the transitive members of ``member`` or the transitive groups of ``group``), so two concurrent
-    additions cannot form a cycle together, and additions in unconnected parts of the membership graph do not wait
-    for each other. A store without ``lock_subject`` takes the membership lock instead.
+    directly or transitively, a member of ``member``. The check runs under the membership locks
+    (``lock_memberships_of``) of ``member``, ``group`` and the subjects it reads (the transitive members of ``member``
+    or the transitive groups of ``group``), so two concurrent additions cannot form a cycle together, and additions in
+    unconnected parts of the membership graph do not wait for each other. A store without ``lock_subject`` and
+    ``lock_memberships_of`` takes the membership lock instead.
     """
     if member == group:
         raise MembershipCycleError(f"{member} cannot become a member of {group}: it would form a cycle")
@@ -1636,11 +1674,11 @@ async def add_member(store: Store, member: SubjectRef, group: SubjectRef) -> Non
 
 async def remove_member(store: Store, member: SubjectRef, group: SubjectRef) -> bool:
     """
-    Remove the direct membership of ``member`` in ``group``. Returns whether it existed. Locks ``member`` and ``group``
-    (a store without ``lock_subject``: the membership lock).
+    Remove the direct membership of ``member`` in ``group``. Returns whether it existed. Locks the memberships of
+    ``member`` and ``group`` (a store without ``lock_subject`` and ``lock_memberships_of``: the membership lock).
     """
     async with store.unit_of_work():
-        await _lock_subjects(store, [member, group])
+        await _lock_memberships_of(store, [member, group])
         return await store.remove_membership(member=member, group=group)
 
 
@@ -1737,8 +1775,9 @@ async def reassign_subject(
     wallets and wallets with an ``allotment`` are not consolidated; they move like the others, and the next
     :func:`plan_switch` of ``new`` closes the plan wallets.
 
-    The wallets of ``old`` (with ``actors`` also those holding an entry made by ``old``, with ``consolidate`` also the
-    live wallets of ``new``) are locked one at a time in ascending id, archived ones with the store's optional
+    ``old`` and ``new`` are locked with ``lock_subject``, then the memberships of ``old``, ``new``, their transitive
+    groups and the direct members of ``old`` with ``lock_memberships_of``. The wallets of ``old`` (with ``actors``
+    also those holding an entry made by ``old``, with ``consolidate`` also the live wallets of ``new``) are locked one at a time in ascending id, archived ones with the store's optional
     ``archived_wallet_ids`` and ``lock_archived_wallet``, so an :func:`unfulfill` that restores an archived wallet of
     ``old`` waits for the merge and restores it under ``new``.
 
@@ -1753,6 +1792,7 @@ async def reassign_subject(
     if wallet_ids is None or reassign is None:
         raise UnsupportedOperationError(f"{type(store).__name__} does not implement reassign_subject")
     async with store.unit_of_work():
+        await _lock_subjects(store, [old, new])
 
         async def read() -> tuple[set[SubjectRef], bool]:
             return await _merge_read(store, old, new)

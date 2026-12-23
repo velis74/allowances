@@ -29,7 +29,7 @@ from allowances.types import (
     WalletType,
 )
 from allowances_django.ledger_rows import RECORD_COLUMNS, record_transactions
-from allowances_django.locks import MEMBERSHIP_LOCK_NAME, subject_lock_name
+from allowances_django.locks import MEMBERSHIP_LOCK_NAME, memberships_lock_name, subject_lock_name
 from allowances_django.models import (
     AllowancesLock,
     FulfillmentRecord,
@@ -651,6 +651,10 @@ class DjangoQueries:
     def lock_subject(self, *, subject: SubjectRef) -> None:
         """Lock the ``AllowancesLock`` row :func:`subject_lock_name` of ``subject`` with :meth:`_lock_row`."""
         self._lock_row(subject_lock_name(subject))
+
+    def lock_memberships_of(self, *, subject: SubjectRef) -> None:
+        """Lock the ``AllowancesLock`` row :func:`memberships_lock_name` of ``subject`` with :meth:`_lock_row`."""
+        self._lock_row(memberships_lock_name(subject))
 
     # -- merging subjects ------------------------------------------------------------------------
 

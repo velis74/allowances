@@ -121,7 +121,7 @@ async def test_add_member_rejects_a_cycle_closed_between_its_read_and_its_locks(
 
 
 class _CountingLocks:
-    """The store; records the subjects it is asked to lock."""
+    """The store; records the subjects whose memberships it is asked to lock."""
 
     def __init__(self, store):
         self._store = store
@@ -130,9 +130,9 @@ class _CountingLocks:
     def __getattr__(self, name):
         return getattr(self._store, name)
 
-    async def lock_subject(self, *, subject):
+    async def lock_memberships_of(self, *, subject):
         self.locked.append(subject)
-        await self._store.lock_subject(subject=subject)
+        await self._store.lock_memberships_of(subject=subject)
 
 
 async def test_a_team_of_many_members_joining_a_club_locks_the_club_side():

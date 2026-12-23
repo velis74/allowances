@@ -38,6 +38,7 @@ find_unattached_fulfillment_records = synchronous(_shortcuts.find_unattached_ful
 fulfill = synchronous(_shortcuts.fulfill, __name__)
 groups_of = synchronous(_shortcuts.groups_of, __name__)
 is_reversed = synchronous(_shortcuts.is_reversed, __name__)
+lock_subjects = synchronous(_shortcuts.lock_subjects, __name__)
 open_wallet = synchronous(_shortcuts.open_wallet, __name__)
 peek = synchronous(_shortcuts.peek, __name__)
 plan_switch = synchronous(_shortcuts.plan_switch, __name__)
@@ -66,6 +67,7 @@ __all__ = [
     "get_store",
     "groups_of",
     "is_reversed",
+    "lock_subjects",
     "open_wallet",
     "peek",
     "plan_switch",

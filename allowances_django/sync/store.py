@@ -82,5 +82,6 @@ class DjangoStore:
     memberships_in = _immediate(DjangoQueries.memberships_in)
     lock_memberships = _immediate(DjangoQueries.lock_memberships)
     lock_subject = _immediate(DjangoQueries.lock_subject)
+    lock_memberships_of = _immediate(DjangoQueries.lock_memberships_of)
     resolve = _immediate(DjangoQueries.resolve)
     live_wallet_ids = _immediate(DjangoQueries.live_wallet_ids)

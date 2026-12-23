@@ -11,19 +11,24 @@ python manage.py migrate allowances
 `0005_transaction_metadata` adds the nullable JSON column `metadata` to `Transaction` and `TransactionArchive` (`NULL`
 on existing rows).
 
-### 0.5.4: membership changes lock subjects, not the membership lock
+### 0.5.4: membership changes lock the memberships of subjects, not the membership lock
 
-`add_member`, `remove_member` and `reassign_subject` lock the subjects whose memberships they read or change with the
-store's `lock_subject` instead of taking `Store.lock_memberships()`, so a long unit of work that changes memberships of
-one tenant no longer blocks membership changes of the others ([Membership locks](/api/core#membership-locks)). Nothing
-to migrate: the bundled stores create a subject's `AllowancesLock` row on its first use.
+`add_member`, `remove_member` and `reassign_subject` lock the memberships of the subjects they read or change with the
+store's `lock_memberships_of` instead of taking `Store.lock_memberships()`, so a long unit of work that changes
+memberships of one tenant no longer blocks membership changes of the others
+([Membership locks](/api/core#membership-locks)). Nothing to migrate: the bundled stores create a subject's
+`AllowancesLock` rows on their first use.
 
-A unit of work that makes several membership changes now locks their subjects call by call. Two such units of work
-over common subjects in different orders can end with a deadlock error, which a retry resolves.
+A unit of work that makes several calls which lock subjects locks them call by call. Two such units of work over
+common subjects in different orders (two imports adding the same members) can end with a deadlock error. Call
+[`lock_subjects`](/api/core#lock-subjects) first in such a unit of work, with the subjects of all its calls; without it,
+retry on a deadlock error. A unit of work that calls `acquire_wallet` before its membership changes, as recommended for
+0.5.3, needs no change.
 
-Custom backends: a store with `lock_subject` gets the new locking; one without it keeps the membership lock. The new
-optional `memberships_in(*, groups)` lets `add_member` lock only the member and the group when the member has no members
-of its own. See [Writing a backend](/backends/writing-a-backend).
+Custom backends: a store with `lock_subject` and the new optional `lock_memberships_of(*, subject)` gets the new
+locking; one without them keeps the membership lock. The new optional `memberships_in(*, groups)` lets `add_member` lock
+only the member and the group when the member has no members of its own. See
+[Writing a backend](/backends/writing-a-backend).
 
 ### 0.5.3: drained wallets stay live for a refund window
 

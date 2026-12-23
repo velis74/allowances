@@ -141,8 +141,10 @@ another one.
 Runs in a unit of work, also inside the caller's. It first locks `subject` with the store's optional `lock_subject`, so
 concurrent calls for one subject run one after another and return the same wallet; a store without `lock_subject`
 takes the membership lock instead (`Store.lock_memberships()`), which serialises them with every other such call and
-every membership change. In a unit of work of the caller, call it before anything that locks wallets (see
-[Lock order](#lock-order)).
+every membership change. `lock_subject` is not a membership lock: a unit of work that acquires the wallet of a group
+and then adds a member to it does not wait for one that acquires the member's wallet and adds the same membership. In
+a unit of work of the caller, call it before membership changes and before anything that locks wallets, or call
+[`lock_subjects`](#lock-subjects) first (see [Lock order](#lock-order)).
 
 ### `credit`
 
@@ -305,8 +307,8 @@ Make `member` a direct member of `group`. A group is any subject; groups may be 
 membership is left as it is. Raises `MembershipCycleError` when `member` is `group` or `group` is already, directly or
 transitively, a member of `member`.
 
-The cycle check runs under the locks of `member`, `group` and the subjects it reads, so two concurrent additions cannot
-form a cycle together, and additions in unconnected parts of the membership graph (other tenants) do not wait for each
+The cycle check runs under the membership locks of `member`, `group` and the subjects it reads, so two concurrent
+additions cannot form a cycle together, and additions in unconnected parts of the membership graph (other tenants) do not wait for each
 other; see [Membership locks](#membership-locks).
 
 ### `remove_member`
@@ -316,7 +318,34 @@ async def remove_member(store, member: SubjectRef, group: SubjectRef) -> bool
 ```
 
 Remove the direct membership of `member` in `group`. Returns whether it existed. Memberships through other groups are
-unaffected.
+unaffected. Locks the memberships of `member` and `group` ([Membership locks](#membership-locks)).
+
+### `lock_subjects`
+
+```python
+async def lock_subjects(store, subjects: Iterable[SubjectRef]) -> None
+```
+
+Lock `subjects` for the rest of the caller's unit of work as `acquire_wallet` and the membership changes lock them:
+every subject with the store's optional `lock_subject`, then the memberships of every subject with
+`lock_memberships_of`, each in ascending `str(subject)` (a store without them: the membership lock). A later call in the
+unit of work that locks one of them again does not wait for it, also inside a nested unit of work that is rolled back.
+Called outside a unit of work of the caller, the locks end when it returns.
+
+A unit of work that makes several calls which lock subjects (`acquire_wallet`, `add_member`, `remove_member`,
+`reassign_subject`) calls it first with the subjects of all of them:
+
+```python
+async with store.unit_of_work():
+    await lock_subjects(store, [alice, bob, editors, staff])
+    await add_member(store, alice, editors)
+    await add_member(store, bob, staff)
+```
+
+Two such units of work over common subjects then cannot wait for each other in a cycle. The subjects a cycle check of
+`add_member` reads beyond its member and group (see [Membership locks](#membership-locks)) are still locked by the call
+itself; a unit of work that waits for a concurrent membership change of one of them can end with a deadlock error, which
+a retry resolves.
 
 ### `groups_of`
 
@@ -356,8 +385,9 @@ direct or transitive group of `new`, or the other way round), and `UnsupportedOp
 implement the optional `subject_wallet_ids` and `reassign_subject` (see [Store](#store)). Nothing is changed when it
 raises.
 
-Runs in one unit of work: it locks `old`, `new`, their transitive groups and the direct members of `old` with
-`lock_subject` (in ascending `str(subject)`; see [Membership locks](#membership-locks)), then locks the wallets of
+Runs in one unit of work: it locks `old` and `new` with `lock_subject`, the memberships of `old`, `new`, their
+transitive groups and the direct members of `old` with `lock_memberships_of` (in ascending `str(subject)`; see
+[Membership locks](#membership-locks)), then locks the wallets of
 `old`, with `actors=True` the wallets holding an entry whose actor is `old`, and with `consolidate=True` the live
 wallets of `new`, one at a time in ascending id (a live wallet with `Store.lock_wallets`, an archived one with the
 store's optional `archived_wallet_ids` and `lock_archived_wallet`), then moves the rows. An `unfulfill` that restores an
@@ -402,29 +432,37 @@ Locks nothing and writes nothing; like `peek`, it reserves nothing.
 
 Every operation takes its locks in one global order:
 
-1. subjects (`lock_subject`), in ascending `str(subject)` within one call: `acquire_wallet`, `add_member`,
-   `remove_member` and `reassign_subject` (see [Membership locks](#membership-locks));
-2. the membership lock (`Store.lock_memberships()`): the same four functions on a store without `lock_subject`;
-3. a fulfilment record;
-4. wallets, in ascending wallet id, before reading the balances an operation relies on: `fulfill`, `transfer`,
+1. subjects (`lock_subject`), in ascending `str(subject)` within one call: `acquire_wallet`, `reassign_subject` and
+   `lock_subjects`;
+2. the memberships of subjects (`lock_memberships_of`), in ascending `str(subject)` within one pass: `add_member`,
+   `remove_member`, `reassign_subject` and `lock_subjects` (see [Membership locks](#membership-locks));
+3. the membership lock (`Store.lock_memberships()`): these functions on a store without `lock_subject` or
+   `lock_memberships_of`;
+4. a fulfilment record;
+5. wallets, in ascending wallet id, before reading the balances an operation relies on: `fulfill`, `transfer`,
    `close_wallet`, `plan_switch`, `cancel_scheduled_switch` and `archive_expired_wallets` lock every wallet they use in
    one `Store.lock_wallets` call, which takes the locks in ascending id; `credit` and `adjust_wallet` lock their one
    wallet with `get_wallet(..., lock=True)`. `unfulfill` and `reassign_subject` also take archived wallets and lock one
    wallet at a time in ascending id: a live wallet with `lock_wallets`, an archived one through its archive row
    (`restore_wallet`, `lock_archived_wallet`). A wallet that the operation they waited for moved between live and
    archived storage is taken again from where it is now;
-5. ledger entries: `attach` and `reassign_subject` lock the entries they change in ascending id.
+6. ledger entries: `attach` and `reassign_subject` lock the entries they change in ascending id.
 
 No operation takes a lock of an earlier step after one of a later step. Several calls in one unit of work of the
-caller hold their locks until it ends, so the caller keeps the same order across them: calls that lock subjects before
-any call that locks wallets. Subjects are locked call by call: two units of work that each make several such calls over
-common subjects in different orders (two imports adding the same members) can wait in a cycle, and so can a unit of
-work that calls `fulfill` and then `acquire_wallet` with a concurrent `reassign_subject` or `acquire_wallet`; the
-database aborts one of them with a deadlock error, and a retry succeeds.
+caller hold their locks until it ends, so the caller keeps the same order across them: `acquire_wallet` before the
+membership changes, and both before any call that locks wallets. Subjects are locked call by call: two units of work
+that each make several calls which lock subjects, over common subjects in different orders (two imports adding the same
+members, an `add_member` followed by an `acquire_wallet` of its group), can wait in a cycle, and so can a unit of work
+that calls `fulfill` and then `acquire_wallet` with a concurrent `reassign_subject` or `acquire_wallet`; the database
+aborts one of them with a deadlock error, and a retry succeeds. A unit of work that composes several such calls calls
+[`lock_subjects`](#lock-subjects) first with all their subjects, which takes steps 1 and 2 for all of them in one
+ascending pass each; the calls that follow find those locks held.
 
 #### Membership locks
 
-`add_member(member, group)` locks `member`, `group` and the subjects of one of two walks through the memberships:
+Membership changes lock the memberships of subjects with the store's optional `lock_memberships_of`, a lock per
+subject separate from `lock_subject`. `add_member(member, group)` locks the memberships of `member`, `group` and the
+subjects of one of two walks through the memberships:
 
 - down from `member`: its direct and transitive members, read with the store's optional `memberships_in`; the
   membership forms a cycle when `group` is among them;
@@ -434,8 +472,9 @@ The walks advance one level at a time, always the one that has reached fewer sub
 the first one to end is used: a member without members of its own (a user) locks only itself and `group`, and a team of
 500 users joining a club of a federation locks the team, the club and the federation. A store without `memberships_in`
 walks up only.
-`remove_member` locks `member` and `group`. `reassign_subject` locks `old`, `new`, their transitive groups (read by its
-cycle check) and, with `memberships_in`, the direct members of `old`, whose memberships it rewrites.
+`remove_member` locks the memberships of `member` and `group`. `reassign_subject` locks those of `old`, `new`, their
+transitive groups (read by its cycle check) and, with `memberships_in`, the direct members of `old`, whose memberships
+it rewrites. Below, "locks a subject" means locks its memberships.
 
 The walk is read before the locks, which are then taken in one ascending pass, and read again under them. When the
 second read names a subject the pass did not lock (a membership change committed between the reads), a new pass locks
@@ -604,8 +643,8 @@ wallet ids, and [Writing a backend](/backends/writing-a-backend) for the full me
 `transactions_for_object(*, obj)`, `all_transactions_for_record(*, record_guid)`, `restore_wallet(*, wallet_id)`,
 `find_drained_wallets(*, idle_since)`, `transactions_for_subject(*, subject, kinds, since, until)`,
 `subject_wallet_ids(*, subject, actors)`, `archived_wallet_ids(*, subject, actors)`, `lock_archived_wallet(*,
-wallet_id)`, `reassign_subject(*, old, new, actors)`, `lock_subject(*, subject)` and `memberships_in(*, groups)` are
-optional store methods, not members of the protocol, so `isinstance(store, Store)` does not depend on them. Without
+wallet_id)`, `reassign_subject(*, old, new, actors)`, `lock_subject(*, subject)`, `lock_memberships_of(*, subject)` and
+`memberships_in(*, groups)` are optional store methods, not members of the protocol, so `isinstance(store, Store)` does not depend on them. Without
 `transactions_for_object`, the engine function [`transactions_for_object`](#transactions-for-object) raises
 `UnsupportedOperationError`; without `all_transactions_for_record`, [`is_reversed`](#is-reversed) does and
 [`unfulfill`](#unfulfill) reverses only live entries; without `restore_wallet`, `unfulfill` raises it when an entry to
@@ -614,11 +653,11 @@ reverse is on an archived wallet; without `find_drained_wallets`,
 `transactions_for_subject` and
 `subject_wallet_ids`, [`transactions_for_subject`](#transactions-for-subject) does; without `subject_wallet_ids` or the
 store's `reassign_subject`, [`reassign_subject`](#reassign-subject) does, and without `archived_wallet_ids` or
-`lock_archived_wallet` it locks only live wallets. Without `lock_subject`,
-[`acquire_wallet`](#acquire-wallet), [`add_member`](#add-member), [`remove_member`](#remove-member) and
-[`reassign_subject`](#reassign-subject) serialise through the membership lock; without `memberships_in`, `add_member`
-walks up only (see [Membership locks](#membership-locks)). Every other function works. All stores
-shipped with the library implement them.
+`lock_archived_wallet` it locks only live wallets. Without `lock_subject`, [`acquire_wallet`](#acquire-wallet),
+[`add_member`](#add-member), [`remove_member`](#remove-member), [`reassign_subject`](#reassign-subject) and
+[`lock_subjects`](#lock-subjects) serialise through the membership lock; without `lock_memberships_of`, the membership
+changes do; without `memberships_in`, `add_member` walks up only (see [Membership locks](#membership-locks)). Every
+other function works. All stores shipped with the library implement them.
 
 ## `allowances.sync`
 
@@ -627,7 +666,8 @@ The synchronous API; see [Synchronous API](/guide/synchronous).
 Every engine function above, with the same name, signature and docstring, as a plain function that returns what the
 coroutine returns: `acquire_wallet`, `add_member`, `adjust_wallet`, `archive_expired_wallets`, `attach`, `cancel_scheduled_switch`,
 `close_wallet`, `consumed`, `credit`, `effective_allowances`, `effective_balance`,
-`find_unattached_fulfillment_records`, `fulfill`, `groups_of`, `is_reversed`, `open_wallet`, `peek`, `plan_switch`,
+`find_unattached_fulfillment_records`, `fulfill`, `groups_of`, `is_reversed`, `lock_subjects`, `open_wallet`, `peek`,
+`plan_switch`,
 `reassign_subject`, `remove_member`, `transactions_for_object`, `transactions_for_subject`, `transactions_for_wallet`,
 `transfer`, `unfulfill`. The types, definitions,
 errors, `Store` and `window_start` are re-exported, the same objects as in `allowances`.

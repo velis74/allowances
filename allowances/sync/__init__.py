@@ -72,6 +72,7 @@ find_unattached_fulfillment_records = synchronous(_engine.find_unattached_fulfil
 fulfill = synchronous(_engine.fulfill)
 groups_of = synchronous(_engine.groups_of)
 is_reversed = synchronous(_engine.is_reversed)
+lock_subjects = synchronous(_engine.lock_subjects)
 open_wallet = synchronous(_engine.open_wallet)
 peek = synchronous(_engine.peek)
 plan_switch = synchronous(_engine.plan_switch)
@@ -129,6 +130,7 @@ __all__ = [
     "fulfill",
     "groups_of",
     "is_reversed",
+    "lock_subjects",
     "open_wallet",
     "peek",
     "plan_switch",
