@@ -430,8 +430,10 @@ database aborts one of them with a deadlock error, and a retry succeeds.
   membership forms a cycle when `group` is among them;
 - up from `group`: its direct and transitive groups; the membership forms a cycle when `member` is among them.
 
-Both walks advance one level at a time and the one that ends first is used, the downward one on a tie: a member without
-members of its own (a user) locks only itself and `group`. A store without `memberships_in` walks up only.
+The walks advance one level at a time, always the one that has reached fewer subjects (the downward one on a tie), and
+the first one to end is used: a member without members of its own (a user) locks only itself and `group`, and a team of
+500 users joining a club of a federation locks the team, the club and the federation. A store without `memberships_in`
+walks up only.
 `remove_member` locks `member` and `group`. `reassign_subject` locks `old`, `new`, their transitive groups (read by its
 cycle check) and, with `memberships_in`, the direct members of `old`, whose memberships it rewrites.
 

@@ -1592,20 +1592,22 @@ async def _cycle_read(store: Store, member: SubjectRef, group: SubjectRef) -> tu
     """
     The subjects a cycle check of ``member`` joining ``group`` reads, with ``member`` and ``group``, and whether the
     membership would form a cycle. Walks down from ``member`` (its transitive members, with the store's
-    ``memberships_in``) and up from ``group`` (its transitive groups) one level at a time each and uses the walk that
-    ends first: a member without members of its own reads one level.
+    ``memberships_in``) and up from ``group`` (its transitive groups), one level at a time, always advancing the walk
+    that has reached fewer subjects (the downward one on a tie), and uses the first walk that ends: a member without
+    members of its own reads one level, a team of many members joining a club reads up from the club.
     """
     up = _Walk([group], _upward(store))
     downward = _downward(store)
     down = _Walk([member], downward) if downward is not None else None
     while True:
-        if down is not None:
+        if down is not None and len(down.subjects) <= len(up.subjects):
             await down.advance()
             if down.done:
                 return {*down.subjects, group}, group in down.subjects
-        await up.advance()
-        if up.done:
-            return {*up.subjects, member}, member in up.subjects
+        else:
+            await up.advance()
+            if up.done:
+                return {*up.subjects, member}, member in up.subjects
 
 
 async def add_member(store: Store, member: SubjectRef, group: SubjectRef) -> None:

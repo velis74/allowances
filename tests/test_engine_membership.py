@@ -5,6 +5,7 @@ from decimal import Decimal
 
 import pytest
 
+from allowances.backends import MemoryStore
 from allowances.errors import MembershipCycleError
 from allowances.types import SubjectRef, WalletType
 from tests.api import add_member, fulfill, groups_of, peek, remove_member
@@ -117,6 +118,34 @@ async def test_add_member_rejects_a_cycle_closed_between_its_read_and_its_locks(
         await add_member(_ChangedBeforeLocking(store, close_the_cycle), USER, TEAM)
 
     assert await store.memberships_of(members=[USER]) == []
+
+
+class _CountingLocks:
+    """The store; records the subjects it is asked to lock."""
+
+    def __init__(self, store):
+        self._store = store
+        self.locked = []
+
+    def __getattr__(self, name):
+        return getattr(self._store, name)
+
+    async def lock_subject(self, *, subject):
+        self.locked.append(subject)
+        await self._store.lock_subject(subject=subject)
+
+
+async def test_a_team_of_many_members_joining_a_club_locks_the_club_side():
+    store = MemoryStore()
+    federation = SubjectRef("federation", 1)
+    await add_member(store, CLUB, federation)
+    for user_id in range(500):
+        await add_member(store, SubjectRef("auth.user", user_id), TEAM)
+    counting = _CountingLocks(store)
+
+    await add_member(counting, TEAM, CLUB)
+
+    assert sorted(counting.locked, key=str) == sorted([TEAM, CLUB, federation], key=str)
 
 
 async def test_add_member_twice_keeps_one_membership(store):
