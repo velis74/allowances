@@ -1,6 +1,6 @@
 {
   "name": "allowances-docs",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "private": true,
   "type": "module",
   "description": "Documentation site for the allowances library.",

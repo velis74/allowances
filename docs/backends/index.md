@@ -38,14 +38,15 @@ opens one, and a caller may already have opened another around it. A nested bloc
 writes.
 
 **Locking.** `lock_wallets` and a locked read (`lock=True`) must stop a concurrent operation from changing the same
-rows until the block ends, and `lock_memberships` must serialise membership changes until it ends. Without them, two
-simultaneous calls can each read the same balance and each spend it, or two additions can together form a membership
-cycle. A backend that cannot lock states so in its documentation.
+rows until the block ends, and `lock_subject` (or, in a store without it, `lock_memberships`) must serialise the
+operations on a subject until it ends. Without them, two simultaneous calls can each read the same balance and each
+spend it, or two additions can together form a membership cycle. A backend that cannot lock states so in its documentation.
 
 **Lock order.** An engine operation locks the wallets it uses in ascending wallet id, before reading the balances it
 relies on: most in one `lock_wallets` call; `unfulfill` and `reassign_subject`, which also take archived wallets, one at
-a time, an archived wallet through its archive row. Subjects (`lock_subject`, ascending `str(subject)`) are
-locked before the membership lock, and both, as well as a fulfilment record, before the wallets.
+a time, an archived wallet through its archive row. Subjects (`lock_subject`, ascending `str(subject)` within one
+call) are locked before the membership lock, which only a store without `lock_subject` takes, and both, as well as a
+fulfilment record, before the wallets.
 `lock_wallets` takes its locks in ascending wallet id, so two operations never wait for each other in a cycle. Wallet
 ids of one store must therefore be mutually comparable: integers, or strings, but not a mix.
 

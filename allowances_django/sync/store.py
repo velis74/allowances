@@ -79,6 +79,7 @@ class DjangoStore:
     add_membership = _immediate(DjangoQueries.add_membership)
     remove_membership = _immediate(DjangoQueries.remove_membership)
     memberships_of = _immediate(DjangoQueries.memberships_of)
+    memberships_in = _immediate(DjangoQueries.memberships_in)
     lock_memberships = _immediate(DjangoQueries.lock_memberships)
     lock_subject = _immediate(DjangoQueries.lock_subject)
     resolve = _immediate(DjangoQueries.resolve)

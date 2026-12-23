@@ -60,7 +60,8 @@ the same microsecond come back in a stable order regardless of clock resolution.
 **Double-storno is refused.** The relational backends have a unique constraint; this one raises `ValueError`.
 
 **Locks are the store-wide lock.** `lock_wallets` returns the wallets in ascending id order without taking anything
-further, and `lock_memberships` and `lock_subject` do nothing: `unit_of_work` already holds the store's `RLock`.
+further, and `lock_memberships` and `lock_subject` do nothing: `unit_of_work` already holds the store's `RLock`, so
+operations of other threads wait for the whole unit of work.
 Memberships are rolled back with everything else.
 
 **Archiving moves rows.** Archived wallets and transactions move to `store.archived_wallets` and

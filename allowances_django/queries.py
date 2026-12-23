@@ -15,7 +15,7 @@ from decimal import Decimal
 from typing import Sequence
 
 from django.core.exceptions import ValidationError
-from django.db import connections, IntegrityError, OperationalError, transaction as db_transaction
+from django.db import connections, OperationalError, transaction as db_transaction
 from django.db.models import BooleanField, F, OuterRef, Q, Subquery, Sum, Value
 
 from allowances.types import (
@@ -615,11 +615,22 @@ class DjangoQueries:
         rows = self._qs(Membership).filter(query).order_by("created_at", "id")
         return [(SubjectRef(row.member_type, row.member_id), SubjectRef(row.group_type, row.group_id)) for row in rows]
 
+    def memberships_in(self, *, groups: Sequence[SubjectRef]) -> list[tuple[SubjectRef, SubjectRef]]:
+        if not groups:
+            return []
+        query = Q()
+        for group in groups:
+            query |= Q(group_type=group.type, group_id=group.id)
+        rows = self._qs(Membership).filter(query).order_by("created_at", "id")
+        return [(SubjectRef(row.member_type, row.member_id), SubjectRef(row.group_type, row.group_id)) for row in rows]
+
     def _lock_row(self, name: str) -> None:
         """
         Lock the ``AllowancesLock`` row ``name`` with ``SELECT ... FOR UPDATE`` until the unit of work ends; a missing
-        row is created in the unit of work and locked. On SQLite, IMMEDIATE transactions serialise writers and no row
-        is locked. No advisory lock: it exists only on PostgreSQL.
+        row is inserted in the unit of work (a conflicting insert of a concurrent one is waited for and skipped) and
+        locked. No savepoint around the insert: a rollback of the enclosing block releases the row as it releases the
+        lock. On SQLite, IMMEDIATE transactions serialise writers and no row is locked. No advisory lock: it exists
+        only on PostgreSQL.
 
         When a concurrent unit of work created the row and the isolation level hides it (REPEATABLE READ,
         SERIALIZABLE), :class:`~django.db.OperationalError` is raised; a retry succeeds.
@@ -629,15 +640,9 @@ class DjangoQueries:
             return
         if list(rows.select_for_update().values_list("pk", flat=True)):
             return
-        try:
-            with db_transaction.atomic(using=rows.db):
-                self._qs(AllowancesLock).create(name=name)
-        except IntegrityError:
-            # Created by a concurrent unit of work: wait for its lock.
-            if not list(rows.select_for_update().values_list("pk", flat=True)):
-                raise OperationalError(
-                    f"AllowancesLock row {name!r} exists but is not visible in this transaction; retry."
-                ) from None
+        self._qs(AllowancesLock).bulk_create([AllowancesLock(name=name)], ignore_conflicts=True)
+        if not list(rows.select_for_update().values_list("pk", flat=True)):
+            raise OperationalError(f"AllowancesLock row {name!r} exists but is not visible in this transaction; retry.")
 
     def lock_memberships(self) -> None:
         """Lock the ``AllowancesLock`` row ``"membership"`` (created by migration 0004) with :meth:`_lock_row`."""

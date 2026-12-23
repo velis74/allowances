@@ -679,6 +679,17 @@ class AdormStore:
             (SubjectRef(row.member_type, row.member_id), SubjectRef(row.group_type, row.group_id)) async for row in rows
         ]
 
+    async def memberships_in(self, *, groups: Sequence[SubjectRef]) -> list[tuple[SubjectRef, SubjectRef]]:
+        if not groups:
+            return []
+        query = Q()
+        for group in groups:
+            query |= Q(group_type=group.type, group_id=group.id)
+        rows = self._m(Membership).filter(query).order_by("created_at", "id")
+        return [
+            (SubjectRef(row.member_type, row.member_id), SubjectRef(row.group_type, row.group_id)) async for row in rows
+        ]
+
     # -- merging subjects ------------------------------------------------------------------------
 
     async def subject_wallet_ids(self, *, subject: SubjectRef, actors: bool) -> list[object]:
@@ -789,21 +800,18 @@ class AdormStore:
         Lock the ``AllowancesLock`` row ``name`` with ``SELECT ... FOR UPDATE`` until the unit of work ends. On SQLite
         the transaction holds the database's write lock from ``BEGIN IMMEDIATE`` on.
 
-        A missing row is created in a savepoint of the unit of work. When a concurrent unit of work created it and
-        the isolation level hides it (REPEATABLE READ, SERIALIZABLE), :class:`adorm.OperationalError` is raised; a
-        retry succeeds.
+        A missing row is inserted in the unit of work (a conflicting insert of a concurrent one is waited for and
+        skipped) and locked. No savepoint around the insert: a rollback of the enclosing block releases the row as it
+        releases the lock. When a concurrent unit of work created it and the isolation level hides it (REPEATABLE
+        READ, SERIALIZABLE), :class:`adorm.OperationalError` is raised; a retry succeeds.
         """
         if await self._locked_rows(name):
             return
-        try:
-            async with self.session().atomic():
-                await self._m(AllowancesLock).create(name=name)
-        except adorm.IntegrityError:
-            # Created by a concurrent unit of work: wait for its lock.
-            if not await self._locked_rows(name):
-                raise adorm.OperationalError(
-                    f"AllowancesLock row {name!r} exists but is not visible in this transaction; retry."
-                ) from None
+        await self._m(AllowancesLock).bulk_create([AllowancesLock(name=name)], ignore_conflicts=True)
+        if not await self._locked_rows(name):
+            raise adorm.OperationalError(
+                f"AllowancesLock row {name!r} exists but is not visible in this transaction; retry."
+            )
 
     async def lock_memberships(self) -> None:
         """Lock the ``AllowancesLock`` row ``"membership"`` with :meth:`_lock_row`."""

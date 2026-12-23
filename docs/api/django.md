@@ -139,12 +139,12 @@ async def live_wallet_ids(*, subject, wallet_type, currency, at) -> list
 `resolve` is [`subjects.resolve`](#subjects). `live_wallet_ids` returns, ascending, the ids of the live wallets of
 `subject` with that type and currency whose `valid_until` is empty or after `at`, wallets not yet valid included.
 
-`lock_wallets` is `select_for_update()` ordered by `id` where the database has it. `lock_memberships` locks the
-`AllowancesLock` row `MEMBERSHIP_LOCK_NAME` (`"membership"`) with `select_for_update()`. A missing row is created in
-the current transaction; when a concurrent transaction created it and the isolation level hides it (REPEATABLE READ,
-SERIALIZABLE), `lock_memberships` raises `django.db.OperationalError` and a retry succeeds. `lock_subject` locks the
-row `subject_lock_name(subject)` (`allowances_django.locks`: `"subject:<type>:<id>"`, or `"subject:"` and a SHA-256
-when that is longer than the column) the same way; the adorm store locks the same rows. See
+`lock_wallets` is `select_for_update()` ordered by `id` where the database has it. `lock_subject` locks the
+`AllowancesLock` row `subject_lock_name(subject)` (`allowances_django.locks`: `"subject:<type>:<id>"`, or `"subject:"`
+and a SHA-256 when that is longer than the column) with `select_for_update()`. A missing row is inserted in the current
+transaction; when a concurrent transaction created it and the isolation level hides it (REPEATABLE READ, SERIALIZABLE),
+`django.db.OperationalError` is raised and a retry succeeds. `lock_memberships` locks the row `MEMBERSHIP_LOCK_NAME`
+(`"membership"`) the same way. The adorm store locks the same rows. See
 [Concurrency](/backends/django#concurrency).
 
 Row-to-value converters, for reports written against the models (`allowances_django.store`, also

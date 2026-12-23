@@ -183,18 +183,21 @@ row; the engine reads the record again and takes the wallet from the table it is
 `WalletArchive` row). `reassign_subject` locks the `WalletArchive` rows of `old` in the same ascending pass
 (`lock_archived_wallet`), so a restore waits for the merge and inserts the wallet under `new`.
 
-`lock_memberships` locks the `AllowancesLock` row `"membership"` with `SELECT ... FOR UPDATE`, held until the
-transaction ends, so two concurrent `add_member` calls cannot each pass the cycle check and together form a cycle.
-Migration `0004_allowanceslock` creates the row. A missing row (an emptied table, a restored dump) is created in the
-caller's transaction and locked. When two transactions create it at once, the second waits for the first; under
-REPEATABLE READ or SERIALIZABLE the row the first created is not visible to the second, which then raises
-`django.db.OperationalError`, and retrying the operation succeeds. On MySQL the same race can end in a deadlock error,
-also resolved by a retry. On SQLite, which has no `FOR UPDATE`, the `IMMEDIATE` write lock serialises
-them and no row is used.
+`lock_subject` locks one `AllowancesLock` row per subject (`"subject:<type>:<id>"`) with `SELECT ... FOR UPDATE`, held
+until the transaction ends, so two concurrent `acquire_wallet` calls for one subject cannot both find no wallet and
+open one each, and two membership changes that lock a common subject run one after another
+([Membership locks](/api/core#membership-locks)): two concurrent `add_member` calls cannot each pass the cycle check
+and together form a cycle, and changes in different tenants do not wait for each other. A missing row is inserted in
+the caller's transaction (`bulk_create(..., ignore_conflicts=True)`, no savepoint) and locked; a transaction that
+inserts the same row meanwhile waits until the first one ends. Under REPEATABLE READ or SERIALIZABLE a row a concurrent transaction
+committed after the snapshot cannot be locked, and the operation raises `django.db.OperationalError`; retrying it
+succeeds. On MySQL the same race can end in a deadlock error, also resolved by a retry. On SQLite, which has no
+`FOR UPDATE`, the `IMMEDIATE` write lock serialises them and no row is used. The rows are not deleted; see
+[`AllowancesLock`](/api/django#allowanceslock).
 
-`lock_subject` locks one `AllowancesLock` row per subject (`"subject:<type>:<id>"`) the same way, created on its first
-use, so two concurrent `acquire_wallet` calls for one subject cannot both find no wallet and open one each. The rows
-are not deleted; see [`AllowancesLock`](/api/django#allowanceslock).
+`lock_memberships` locks the row `"membership"` the same way (migration `0004_allowanceslock` creates it). The engine
+does not call it on these stores, which have `lock_subject`; it stays for code that serialises against every membership
+change explicitly.
 
 ## SQLite
 

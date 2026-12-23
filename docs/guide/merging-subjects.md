@@ -90,9 +90,10 @@ A merge whose memberships would form a cycle raises `MembershipCycleError` and c
 
 ## Concurrent operations
 
-`reassign_subject` runs in one unit of work. It locks `old` and `new` (`lock_subject`, in ascending `str(subject)`),
-so an `acquire_wallet` for either subject waits for the merge, and takes the membership lock
-(`Store.lock_memberships()`). Then it locks every wallet of `old`, live or archived, with `actors=True` every wallet
+`reassign_subject` runs in one unit of work. It locks `old`, `new`, their transitive groups and the direct members of
+`old` (`lock_subject`, in ascending `str(subject)`; see [Membership locks](/api/core#membership-locks)), so an
+`acquire_wallet` for either subject and a membership change that reads or changes their memberships wait for the merge.
+Then it locks every wallet of `old`, live or archived, with `actors=True` every wallet
 holding an entry whose actor is `old`, and with `consolidate=True` every live wallet of `new`, one at a time in
 ascending id, the [lock order](/api/core#lock-order) of every other operation:
 

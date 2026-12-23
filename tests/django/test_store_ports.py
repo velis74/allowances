@@ -243,6 +243,16 @@ async def test_memberships_of_lists_direct_pairs_of_the_given_members(store):
     assert await store.memberships_of(members=[]) == []
 
 
+async def test_memberships_in_lists_direct_pairs_of_the_given_groups(store):
+    await store.add_membership(member=ALICE, group=EDITORS)
+    await store.add_membership(member=EDITORS, group=STAFF)
+    await store.add_membership(member=BOB, group=STAFF)
+
+    assert await store.memberships_in(groups=[EDITORS]) == [(ALICE, EDITORS)]
+    assert await store.memberships_in(groups=[STAFF, EDITORS]) == [(ALICE, EDITORS), (EDITORS, STAFF), (BOB, STAFF)]
+    assert await store.memberships_in(groups=[]) == []
+
+
 async def test_adding_an_existing_membership_stores_it_once(store):
     await store.add_membership(member=ALICE, group=EDITORS)
     await store.add_membership(member=ALICE, group=EDITORS)

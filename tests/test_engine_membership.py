@@ -1,5 +1,6 @@
 """Memberships: ``add_member``, ``remove_member``, ``groups_of`` and the expansion of subjects."""
 
+from contextlib import asynccontextmanager
 from decimal import Decimal
 
 import pytest
@@ -54,18 +55,68 @@ async def test_groups_of_terminates_on_cyclic_data(store):
     assert await groups_of(store, USER) == [TEAM, DEPARTMENT]
 
 
+class _UpwardOnly:
+    """The store without the optional ``memberships_in``: ``add_member`` walks up from the group only."""
+
+    def __init__(self, store):
+        self._store = store
+
+    def __getattr__(self, name):
+        if name == "memberships_in":
+            raise AttributeError(name)
+        return getattr(self._store, name)
+
+
+@pytest.mark.parametrize("upward_only", [False, True], ids=["both walks", "upward only"])
 @pytest.mark.parametrize(
     "member, group",
-    [(TEAM, TEAM), (DEPARTMENT, USER), (COMPANY, TEAM)],
-    ids=["itself", "a member of the member", "a transitive member of the member"],
+    [(TEAM, TEAM), (DEPARTMENT, USER), (COMPANY, TEAM), (COMPANY, USER)],
+    ids=["itself", "a member of the member", "a transitive member of the member", "the bottom of the chain"],
 )
-async def test_add_member_rejects_a_cycle(store, member, group):
+async def test_add_member_rejects_a_cycle(store, member, group, upward_only):
+    if upward_only:
+        store = _UpwardOnly(store)
     await add_member(store, USER, TEAM)
     await add_member(store, TEAM, DEPARTMENT)
     await add_member(store, DEPARTMENT, COMPANY)
 
     with pytest.raises(MembershipCycleError):
         await add_member(store, member, group)
+
+
+class _ChangedBeforeLocking:
+    """The store; ``change()`` runs once, when the first nested unit of work opens (after a read, before its locks)."""
+
+    def __init__(self, store, change):
+        self._store = store
+        self._change = change
+        self._depth = 0
+
+    def __getattr__(self, name):
+        return getattr(self._store, name)
+
+    @asynccontextmanager
+    async def unit_of_work(self):
+        self._depth += 1
+        try:
+            if self._depth == 2 and self._change is not None:
+                change, self._change = self._change, None
+                await change()
+            async with self._store.unit_of_work():
+                yield
+        finally:
+            self._depth -= 1
+
+
+async def test_add_member_rejects_a_cycle_closed_between_its_read_and_its_locks(store):
+    async def close_the_cycle():
+        await store.add_membership(member=DEPARTMENT, group=USER)
+        await store.add_membership(member=TEAM, group=DEPARTMENT)
+
+    with pytest.raises(MembershipCycleError):
+        await add_member(_ChangedBeforeLocking(store, close_the_cycle), USER, TEAM)
+
+    assert await store.memberships_of(members=[USER]) == []
 
 
 async def test_add_member_twice_keeps_one_membership(store):

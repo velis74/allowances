@@ -373,6 +373,10 @@ class MemoryStore:
         member_set = set(members)
         return [pair for pair in self._memberships if pair[0] in member_set]
 
+    async def memberships_in(self, *, groups: Sequence[SubjectRef]) -> list[tuple[SubjectRef, SubjectRef]]:
+        group_set = set(groups)
+        return [pair for pair in self._memberships if pair[1] in group_set]
+
     async def lock_memberships(self) -> None:
         """A no-op: ``unit_of_work`` already holds the store-wide lock."""
 

@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.5.4 — 2026-12-23
+
+### Added
+
+- Store port: optional method `memberships_in(*, groups)`, the direct `(member, group)` pairs whose group is any of
+  `groups`, oldest first. `MemoryStore`, both Django stores and `AdormStore` implement it.
+
+### Changed
+
+- `add_member`, `remove_member` and `reassign_subject` no longer take the membership lock on a store with
+  `lock_subject`. `add_member` locks the member, the group and the subjects its cycle check reads: walking down from the
+  member (its transitive members, with `memberships_in`) or up from the group (its transitive groups), whichever walk
+  ends first; a member without members of its own locks only itself and the group. `remove_member` locks the member and
+  the group; `reassign_subject` locks `old`, `new`, their transitive groups and the direct members of `old`. The
+  subjects are locked in ascending `str(subject)`; when a membership change commits between the check's read and its
+  locks, the locks are taken again in a nested unit of work after rolling the first pass back. Concurrent additions
+  still cannot form a cycle together, and membership changes in unconnected parts of the membership graph (other
+  tenants) no longer wait for each other. A store without `lock_subject` keeps the membership lock.
+- The Django and adorm stores insert a missing `AllowancesLock` row without a savepoint, ignoring a conflicting insert,
+  so a rolled-back nested unit of work releases the row as well as its lock. Under REPEATABLE READ or SERIALIZABLE, a
+  row a concurrent transaction committed after the snapshot raises `OperationalError` as before.
+
 ## 0.5.3 — 2026-12-16
 
 ### Added

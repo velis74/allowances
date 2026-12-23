@@ -156,6 +156,7 @@ def test_every_engine_function_is_a_coroutine_function_with_a_plain_name(functio
         "add_membership",
         "remove_membership",
         "memberships_of",
+        "memberships_in",
         "lock_memberships",
         "find_modifier_factors",
     ],

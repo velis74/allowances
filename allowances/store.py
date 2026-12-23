@@ -24,8 +24,11 @@ locks in ascending id. ``unfulfill`` and ``reassign_subject`` also take archived
 in ascending id: the live wallet with ``lock_wallets``, otherwise the archived one with ``restore_wallet`` or
 ``lock_archived_wallet``, both of which lock the wallet's archive row. A wallet found in neither storage was moved by
 the operation they waited for, and is taken again from where it is now.
-A subject (``lock_subject``, ascending ``str(subject)``) is locked before the membership lock (``lock_memberships``),
-both before a fulfilment record, and a fulfilment record before its wallets.
+Subjects (``lock_subject``, ascending ``str(subject)`` within one pass) are locked before the membership lock
+(``lock_memberships``, taken only by a store without ``lock_subject``), both before a fulfilment record, and a
+fulfilment record before its wallets. ``add_member``, ``remove_member`` and ``reassign_subject`` lock the subjects
+whose memberships they read or change; a membership change committed between their read and their locks adds a
+further pass (see the lock order in the API reference).
 ``attach_object`` and ``reassign_subject`` lock the transactions they change in ascending id before changing them.
 
 **Execution.** Every method except ``unit_of_work`` is a coroutine function; ``unit_of_work`` returns an
@@ -44,7 +47,8 @@ support.
 :class:`Store` protocol, so ``isinstance(store, Store)`` does not depend on them. The engine looks each one
 up on the store; the function that needs a missing one raises
 :class:`~allowances.errors.UnsupportedOperationError`, every other function works. A missing ``lock_subject`` raises
-nothing: ``acquire_wallet`` takes ``lock_memberships`` instead.
+nothing: the functions that use it take ``lock_memberships`` instead. A missing ``memberships_in`` raises nothing:
+``add_member`` then reads only upward.
 
 ``async def transactions_for_object(self, *, obj: ObjectRef) -> list[Transaction]``
     Every live transaction whose ``obj`` equals ``obj``, ordered by ``(created_at, id)``. Used by
@@ -86,8 +90,8 @@ nothing: ``acquire_wallet`` takes ``lock_memberships`` instead.
     Replace ``old`` with ``new`` as the subject of every live and archived wallet and every modifier, and as member
     and as group of every membership; a membership that would then exist twice is deleted, the one ``new`` already
     had is kept. With ``actors``, replace ``old`` with ``new`` as the actor of every live and archived transaction.
-    The engine calls it inside a unit of work, after ``lock_subject`` for both subjects, ``lock_memberships``, a cycle
-    check and the locks of the wallets ``subject_wallet_ids`` and ``archived_wallet_ids`` returned (with consolidation
+    The engine calls it inside a unit of work, after locking both subjects, their transitive groups and the direct
+    members of ``old`` (``lock_subject``; without it ``lock_memberships``), a cycle check and the locks of the wallets ``subject_wallet_ids`` and ``archived_wallet_ids`` returned (with consolidation
     also of ``new``'s live wallets, whose matching wallets have then received the balances of ``old``'s archived
     ones); ``old`` and ``new`` differ and their merged memberships form no cycle.
 
@@ -102,9 +106,15 @@ nothing: ``acquire_wallet`` takes ``lock_memberships`` instead.
 
 ``async def lock_subject(self, *, subject: SubjectRef) -> None``
     Serialise operations on ``subject`` until the unit of work ends. Used by :func:`allowances.engine.acquire_wallet`,
-    before it locks any wallet, and by :func:`allowances.engine.reassign_subject` for both subjects, before
-    ``lock_memberships`` and its wallets, in ascending ``str(subject)``. Without it ``acquire_wallet`` takes
-    ``lock_memberships`` instead.
+    before it locks any wallet, and by :func:`allowances.engine.add_member`, :func:`allowances.engine.remove_member`
+    and :func:`allowances.engine.reassign_subject` for the subjects whose memberships they read or change, before
+    any wallet, in ascending ``str(subject)``. Without it these functions take ``lock_memberships`` instead.
+
+``async def memberships_in(self, *, groups: Sequence[SubjectRef]) -> list[tuple[SubjectRef, SubjectRef]]``
+    Direct ``(member, group)`` pairs whose group is any of ``groups``, ordered by creation, oldest first. Used by
+    :func:`allowances.engine.add_member`, which walks down from the member instead of up from the group when that
+    walk ends in no more levels (a member without members of its own: one level), and by :func:`allowances.engine.reassign_subject`, which locks the
+    direct members of ``old``.
 """
 
 from __future__ import annotations
@@ -317,7 +327,7 @@ class Store(Protocol):
     async def lock_memberships(self) -> None:
         """
         Serialise membership changes for the rest of the current unit of work, on every database
-        the backend supports.
+        the backend supports. The engine takes it only on a store without the optional ``lock_subject``.
         """
         ...
 

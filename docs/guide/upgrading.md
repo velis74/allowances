@@ -11,6 +11,20 @@ python manage.py migrate allowances
 `0005_transaction_metadata` adds the nullable JSON column `metadata` to `Transaction` and `TransactionArchive` (`NULL`
 on existing rows).
 
+### 0.5.4: membership changes lock subjects, not the membership lock
+
+`add_member`, `remove_member` and `reassign_subject` lock the subjects whose memberships they read or change with the
+store's `lock_subject` instead of taking `Store.lock_memberships()`, so a long unit of work that changes memberships of
+one tenant no longer blocks membership changes of the others ([Membership locks](/api/core#membership-locks)). Nothing
+to migrate: the bundled stores create a subject's `AllowancesLock` row on its first use.
+
+A unit of work that makes several membership changes now locks their subjects call by call. Two such units of work
+over common subjects in different orders can end with a deadlock error, which a retry resolves.
+
+Custom backends: a store with `lock_subject` gets the new locking; one without it keeps the membership lock. The new
+optional `memberships_in(*, groups)` lets `add_member` lock only the member and the group when the member has no members
+of its own. See [Writing a backend](/backends/writing-a-backend).
+
 ### 0.5.3: drained wallets stay live for a refund window
 
 A wallet drained to zero is no longer archived by the draw: `archive_expired_wallets` archives it once its last ledger
