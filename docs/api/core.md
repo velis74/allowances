@@ -308,8 +308,8 @@ membership is left as it is. Raises `MembershipCycleError` when `member` is `gro
 transitively, a member of `member`.
 
 The cycle check runs under the membership locks of `member`, `group` and the subjects it reads, so two concurrent
-additions cannot form a cycle together, and additions in unconnected parts of the membership graph (other tenants) do not wait for each
-other; see [Membership locks](#membership-locks).
+additions cannot form a cycle together, and additions in unconnected parts of the membership graph (other tenants) do
+not wait for each other; see [Membership locks](#membership-locks).
 
 ### `remove_member`
 
@@ -479,8 +479,8 @@ it rewrites. Below, "locks a subject" means locks its memberships.
 The walk is read before the locks, which are then taken in one ascending pass, and read again under them. When the
 second read names a subject the pass did not lock (a membership change committed between the reads), a new pass locks
 both sets. Each pass runs in a nested unit of work, rolled back before the next one: on PostgreSQL the rollback to the
-savepoint releases the pass's row locks, so no pass waits while it holds a lock out of ascending order. On MySQL,
-where InnoDB keeps the row locks of a rolled-back savepoint, a repeated pass can end with a deadlock error, which a retry
+savepoint releases the pass's row locks, so no pass waits while it holds a lock out of ascending order. On MySQL, where
+InnoDB keeps the row locks of a rolled-back savepoint, a repeated pass can end with a deadlock error, which a retry
 resolves.
 
 Concurrent additions cannot form a cycle together:
@@ -495,13 +495,13 @@ Concurrent additions cannot form a cycle together:
 5. a sequence of additions, each refused when it would close a cycle, never stores one.
 
 A membership change locks only subjects connected to its member or group through memberships. Changes in parts of the
-graph with no membership between them, such as the tenants of a multi-tenant application, lock different rows and do
-not wait for each other; on MySQL and MariaDB under REPEATABLE READ the first lock of a subject's row can wait for the
-first lock of another subject's row and end with a deadlock error
-([Django backend](/backends/django#concurrency)). Within one part, two changes wait for each other only when they share a locked subject: two
-members joining one group do, two members joining two teams of one club do not. The checks read the memberships
-committed when each statement starts (READ COMMITTED, the default of PostgreSQL); under REPEATABLE READ a check reads the
-snapshot its transaction took and can miss a membership committed while it waited for a lock.
+graph with no membership between them, such as the tenants of a multi-tenant application, lock different rows and do not
+wait for each other; on MySQL and MariaDB under REPEATABLE READ the first lock of a subject's row can wait for the first
+lock of another subject's row and end with a deadlock error ([Django backend](/backends/django#concurrency)). Within one
+part, two changes wait for each other only when they share a locked subject: two members joining one group do, two
+members joining two teams of one club do not. The checks read the memberships committed when each statement starts (READ
+COMMITTED, the default of PostgreSQL); under REPEATABLE READ a check reads the snapshot its transaction took and can
+miss a membership committed while it waited for a lock.
 
 The row update of `reassign_subject` also locks every wallet of `old` committed after its wallet locks. Such a
 wallet has a higher id than the locked ones unless its id was assigned before theirs and it committed later. Only then
@@ -646,20 +646,19 @@ wallet ids, and [Writing a backend](/backends/writing-a-backend) for the full me
 `find_drained_wallets(*, idle_since)`, `transactions_for_subject(*, subject, kinds, since, until)`,
 `subject_wallet_ids(*, subject, actors)`, `archived_wallet_ids(*, subject, actors)`, `lock_archived_wallet(*,
 wallet_id)`, `reassign_subject(*, old, new, actors)`, `lock_subject(*, subject)`, `lock_memberships_of(*, subject)` and
-`memberships_in(*, groups)` are optional store methods, not members of the protocol, so `isinstance(store, Store)` does not depend on them. Without
-`transactions_for_object`, the engine function [`transactions_for_object`](#transactions-for-object) raises
-`UnsupportedOperationError`; without `all_transactions_for_record`, [`is_reversed`](#is-reversed) does and
-[`unfulfill`](#unfulfill) reverses only live entries; without `restore_wallet`, `unfulfill` raises it when an entry to
-reverse is on an archived wallet; without `find_drained_wallets`,
-[`archive_expired_wallets`](#archive-expired-wallets) archives only expired wallets; without both
-`transactions_for_subject` and
-`subject_wallet_ids`, [`transactions_for_subject`](#transactions-for-subject) does; without `subject_wallet_ids` or the
-store's `reassign_subject`, [`reassign_subject`](#reassign-subject) does, and without `archived_wallet_ids` or
-`lock_archived_wallet` it locks only live wallets. Without `lock_subject`, [`acquire_wallet`](#acquire-wallet),
-[`add_member`](#add-member), [`remove_member`](#remove-member), [`reassign_subject`](#reassign-subject) and
-[`lock_subjects`](#lock-subjects) serialise through the membership lock; without `lock_memberships_of`, the membership
-changes do; without `memberships_in`, `add_member` walks up only (see [Membership locks](#membership-locks)). Every
-other function works. All stores shipped with the library implement them.
+`memberships_in(*, groups)` are optional store methods, not members of the protocol, so `isinstance(store, Store)` does
+not depend on them. Without `transactions_for_object`, the engine function
+[`transactions_for_object`](#transactions-for-object) raises `UnsupportedOperationError`; without
+`all_transactions_for_record`, [`is_reversed`](#is-reversed) does and [`unfulfill`](#unfulfill) reverses only live
+entries; without `restore_wallet`, `unfulfill` raises it when an entry to reverse is on an archived wallet; without
+`find_drained_wallets`, [`archive_expired_wallets`](#archive-expired-wallets) archives only expired wallets; without
+both `transactions_for_subject` and `subject_wallet_ids`, [`transactions_for_subject`](#transactions-for-subject) does;
+without `subject_wallet_ids` or the store's `reassign_subject`, [`reassign_subject`](#reassign-subject) does, and
+without `archived_wallet_ids` or `lock_archived_wallet` it locks only live wallets. Without `lock_subject`,
+[`acquire_wallet`](#acquire-wallet), [`add_member`](#add-member), [`remove_member`](#remove-member),
+[`reassign_subject`](#reassign-subject) and [`lock_subjects`](#lock-subjects) serialise through the membership lock;
+without `lock_memberships_of`, the membership changes do; without `memberships_in`, `add_member` walks up only (see
+[Membership locks](#membership-locks)). Every other function works. All stores shipped with the library implement them.
 
 ## `allowances.sync`
 

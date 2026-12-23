@@ -113,19 +113,18 @@ wallet.
     async def reassign_subject(self, *, old, new, actors: bool) -> None: ...
 ```
 
-[`reassign_subject`](/api/core#reassign-subject) needs both, [`transactions_for_subject`](/api/core#transactions-for-subject)
-needs `subject_wallet_ids` when the store has no `transactions_for_subject`; without them they raise
-`UnsupportedOperationError`.
-`subject_wallet_ids` returns the ids of every live wallet of `subject`, valid or not, and with `actors` also of every
-live wallet holding a transaction whose actor is `subject`; ascending, each once. `reassign_subject`
-replaces `old` with `new` as the subject of every live and archived wallet and every modifier, and as member and as
-group of every membership; a membership that would then exist twice is deleted and the one `new` already had is kept.
-With `actors`, it replaces `old` with `new` as the actor of every live and archived transaction. The engine calls it
-inside a unit of work, after `lock_subject` for both subjects, `lock_memberships_of` for both subjects, their
-transitive groups and the direct members of `old` (without these methods `lock_memberships`), its own cycle check and
-the locks of the wallets `subject_wallet_ids` and `archived_wallet_ids` returned, with `old != new`. With
-`consolidate=True` the engine also locks the live wallets of `new` and, before the call, settles and archives the consolidated wallets of
-`old` through the port's own methods.
+[`reassign_subject`](/api/core#reassign-subject) needs both,
+[`transactions_for_subject`](/api/core#transactions-for-subject) needs `subject_wallet_ids` when the store has no
+`transactions_for_subject`; without them they raise `UnsupportedOperationError`. `subject_wallet_ids` returns the ids of
+every live wallet of `subject`, valid or not, and with `actors` also of every live wallet holding a transaction whose
+actor is `subject`; ascending, each once. `reassign_subject` replaces `old` with `new` as the subject of every live and
+archived wallet and every modifier, and as member and as group of every membership; a membership that would then exist
+twice is deleted and the one `new` already had is kept. With `actors`, it replaces `old` with `new` as the actor of
+every live and archived transaction. The engine calls it inside a unit of work, after `lock_subject` for both subjects,
+`lock_memberships_of` for both subjects, their transitive groups and the direct members of `old` (without these methods
+`lock_memberships`), its own cycle check and the locks of the wallets `subject_wallet_ids` and `archived_wallet_ids`
+returned, with `old != new`. With `consolidate=True` the engine also locks the live wallets of `new` and, before the
+call, settles and archives the consolidated wallets of `old` through the port's own methods.
 
 ```python
     async def archived_wallet_ids(self, *, subject, actors: bool) -> list[object]: ...
@@ -214,19 +213,19 @@ operation that raises leaves no writes even when the caller catches the error in
 Without it, two concurrent calls each read a balance of 10, each spend 10, and the wallet ends at −10 with no overdraft
 configured. Single-threaded tests do not detect this.
 
-**Lock order.** `lock_wallets(wallet_ids)` locks the given live wallets in ascending id order and returns their
-current state in that order; a duplicated id comes back once, archived and unknown ids are left out. The engine locks
-the wallets of an operation in ascending id, so a backend that takes the locks in that order cannot deadlock two
-operations against each other: most operations pass every wallet they use in one call; `unfulfill` and
-`reassign_subject` lock one wallet per call, and lock an archived wallet in its place in that order through its archive
-row (`restore_wallet`, `lock_archived_wallet`). Wallet ids of one store must be mutually comparable. On
-a relational store this is `SELECT ... WHERE id IN (...) ORDER BY id FOR UPDATE`. `attach_object` and
-`reassign_subject` lock the transactions they change in ascending id before changing them (`ORDER BY id FOR NO KEY
-UPDATE`): an `UPDATE` alone locks its rows in scan order, and two of them over the same rows in different orders
-deadlock. Across lock kinds the engine keeps one order: subjects (`lock_subject`; the subjects of one call in
-ascending `str(subject)`), the memberships of subjects (`lock_memberships_of`; ascending within one pass), the
-membership lock, a fulfilment record, wallets, ledger entries ([Lock order](/api/core#lock-order)). The store takes each lock when the engine asks for it and adds no lock of its own that
-another operation could hold in the opposite order.
+**Lock order.** `lock_wallets(wallet_ids)` locks the given live wallets in ascending id order and returns their current
+state in that order; a duplicated id comes back once, archived and unknown ids are left out. The engine locks the
+wallets of an operation in ascending id, so a backend that takes the locks in that order cannot deadlock two operations
+against each other: most operations pass every wallet they use in one call; `unfulfill` and `reassign_subject` lock one
+wallet per call, and lock an archived wallet in its place in that order through its archive row (`restore_wallet`,
+`lock_archived_wallet`). Wallet ids of one store must be mutually comparable. On a relational store this is `SELECT ...
+WHERE id IN (...) ORDER BY id FOR UPDATE`. `attach_object` and `reassign_subject` lock the transactions they change in
+ascending id before changing them (`ORDER BY id FOR NO KEY UPDATE`): an `UPDATE` alone locks its rows in scan order, and
+two of them over the same rows in different orders deadlock. Across lock kinds the engine keeps one order: subjects
+(`lock_subject`; the subjects of one call in ascending `str(subject)`), the memberships of subjects
+(`lock_memberships_of`; ascending within one pass), the membership lock, a fulfilment record, wallets, ledger entries
+([Lock order](/api/core#lock-order)). The store takes each lock when the engine asks for it and adds no lock of its own
+that another operation could hold in the opposite order.
 
 ## Further requirements
 

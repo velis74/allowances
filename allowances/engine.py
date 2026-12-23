@@ -1776,10 +1776,11 @@ async def reassign_subject(
     :func:`plan_switch` of ``new`` closes the plan wallets.
 
     ``old`` and ``new`` are locked with ``lock_subject``, then the memberships of ``old``, ``new``, their transitive
-    groups and the direct members of ``old`` with ``lock_memberships_of``. The wallets of ``old`` (with ``actors``
-    also those holding an entry made by ``old``, with ``consolidate`` also the live wallets of ``new``) are locked one at a time in ascending id, archived ones with the store's optional
-    ``archived_wallet_ids`` and ``lock_archived_wallet``, so an :func:`unfulfill` that restores an archived wallet of
-    ``old`` waits for the merge and restores it under ``new``.
+    groups and the direct members of ``old`` with ``lock_memberships_of``. The wallets of ``old`` (with ``actors`` also
+    those holding an entry made by ``old``, with ``consolidate`` also the live wallets of ``new``) are locked one at a
+    time in ascending id, archived ones with the store's optional ``archived_wallet_ids`` and ``lock_archived_wallet``,
+    so an :func:`unfulfill` that restores an archived wallet of ``old`` waits for the merge and restores it under
+    ``new``.
 
     Raises :class:`~allowances.errors.MembershipCycleError` when the merged memberships would form a cycle, and
     :class:`~allowances.errors.UnsupportedOperationError` when the store has no ``subject_wallet_ids`` or
