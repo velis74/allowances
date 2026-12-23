@@ -103,7 +103,8 @@ models) and `live_wallet_ids(...)`.
   (`"memberships:<type>:<id>"`) and `lock_memberships` the row `"membership"`. A missing row
   is inserted with `bulk_create(..., ignore_conflicts=True)` in the unit of work, without a savepoint; when a
   concurrent unit of work created it and the isolation level hides it (REPEATABLE READ, SERIALIZABLE),
-  `adorm.OperationalError` is raised, and a retry succeeds.
+  `adorm.OperationalError` is raised, and a retry succeeds. On MySQL and MariaDB the first lock of a row can end with
+  a deadlock error, as described for the [Django backend](/backends/django#concurrency).
 - `memberships_in` reads the memberships of the given groups, so `add_member` of a member without members of its own
   locks only the memberships of the member and the group ([Membership locks](/api/core#membership-locks)).
 - On SQLite (Django driver) `select_for_update` compiles to a plain select and the transaction's write lock serialises

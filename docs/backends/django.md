@@ -192,9 +192,20 @@ and together form a cycle, and changes in different tenants do not wait for each
 holds is locked again without waiting. A missing row is inserted in the caller's transaction
 (`bulk_create(..., ignore_conflicts=True)`, no savepoint) and locked; a transaction that inserts the same row meanwhile
 waits until the first one ends. Under REPEATABLE READ or SERIALIZABLE a row a concurrent transaction committed after
-the snapshot cannot be locked, and the operation raises `django.db.OperationalError`; retrying it succeeds. On MySQL the same race can end in a deadlock error, also resolved by a retry. On SQLite, which has no
-`FOR UPDATE`, the `IMMEDIATE` write lock serialises them and no row is used. The rows are not deleted; see
+the snapshot cannot be locked, and the operation raises `django.db.OperationalError`; retrying it succeeds. On SQLite,
+which has no `FOR UPDATE`, the `IMMEDIATE` write lock serialises them and no row is used. The rows are not deleted; see
 [`AllowancesLock`](/api/django#allowanceslock).
+
+On MySQL and MariaDB (InnoDB) under REPEATABLE READ, their default isolation level, `SELECT ... FOR UPDATE` of a row
+that does not exist yet takes a gap lock on the index range around its name, and gap locks of different transactions do
+not exclude each other but block their inserts into that range. Two units of work that each lock a subject not locked
+before, with names in the same range of the primary key (subjects of different tenants included), can then wait for
+each other's insert; InnoDB rolls one of them back with a deadlock error, and a retry succeeds. A row that exists takes
+a record lock only, so this happens at most once per subject and kind of lock. Under READ COMMITTED InnoDB takes no gap
+lock for the `SELECT`. To keep first uses out of concurrent units of work, call
+[`lock_subjects`](/api/core#lock-subjects) for a new subject in a short unit of work of its own when the subject is
+created: it commits the subject's rows. InnoDB keeps the row locks of a rolled-back savepoint, so a membership change
+whose locking pass repeats can also end with a deadlock error, resolved by a retry.
 
 `lock_memberships` locks the row `"membership"` the same way (migration `0004_allowanceslock` creates it). The engine
 does not call it on these stores, which have `lock_subject` and `lock_memberships_of`, so holding it excludes no

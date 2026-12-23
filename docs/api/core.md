@@ -496,7 +496,9 @@ Concurrent additions cannot form a cycle together:
 
 A membership change locks only subjects connected to its member or group through memberships. Changes in parts of the
 graph with no membership between them, such as the tenants of a multi-tenant application, lock different rows and do
-not wait for each other. Within one part, two changes wait for each other only when they share a locked subject: two
+not wait for each other; on MySQL and MariaDB under REPEATABLE READ the first lock of a subject's row can wait for the
+first lock of another subject's row and end with a deadlock error
+([Django backend](/backends/django#concurrency)). Within one part, two changes wait for each other only when they share a locked subject: two
 members joining one group do, two members joining two teams of one club do not. The checks read the memberships
 committed when each statement starts (READ COMMITTED, the default of PostgreSQL); under REPEATABLE READ a check reads the
 snapshot its transaction took and can miss a membership committed while it waited for a lock.
